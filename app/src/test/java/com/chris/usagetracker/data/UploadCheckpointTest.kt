@@ -1,31 +1,34 @@
 package com.chris.usagetracker.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.LocalDate
 
 class UploadCheckpointTest {
+    private val today = LocalDate.of(2026, 11, 30)
+    private fun d(s: String) = LocalDate.parse(s)
+
     @Test
     fun firstUploadStartsAtOldestLocalDay() {
-        assertEquals("2026-09-01", UploadCheckpoint.uploadFrom("", "2026-09-01", "2026-11-30"))
-        assertEquals("2026-11-30", UploadCheckpoint.uploadFrom("", null, "2026-11-30"))
+        assertEquals(d("2026-09-01"), UploadCheckpoint.uploadFrom(null, d("2026-09-01"), today))
+        assertEquals(today, UploadCheckpoint.uploadFrom(null, null, today))
     }
 
     @Test
     fun pendingDayWins() {
-        assertEquals("2026-11-28", UploadCheckpoint.uploadFrom("2026-11-28", "2026-09-01", "2026-11-30"))
+        assertEquals(d("2026-11-28"), UploadCheckpoint.uploadFrom(d("2026-11-28"), d("2026-09-01"), today))
     }
 
     @Test
-    fun rebuildLowersPendingButNeverEarliestFirstUpload() {
-        assertEquals("2026-11-23", UploadCheckpoint.afterCollect("2026-11-30", "2026-11-23"))
-        assertEquals("2026-11-30", UploadCheckpoint.afterCollect("2026-11-30", "2026-11-30"))
-        // Nothing uploaded yet: stays "", so the first upload still sends everything on the phone.
-        assertEquals("", UploadCheckpoint.afterCollect("", "2026-11-23"))
+    fun rebuildLowersPendingDay() {
+        assertEquals(d("2026-11-23"), UploadCheckpoint.afterCollect(today, d("2026-11-23")))
+        assertEquals(today, UploadCheckpoint.afterCollect(today, today))
     }
 
     @Test
-    fun fromDayIsNeverTheWholeHistoryMarker() {
-        val from = UploadCheckpoint.uploadFrom("", null, "2026-11-30")
-        assert(Regex("""\d{4}-\d{2}-\d{2}""").matches(from))
+    fun nothingUploadedYetStaysNull() {
+        // The first upload then still sends everything the phone holds.
+        assertNull(UploadCheckpoint.afterCollect(null, d("2026-11-23")))
     }
 }

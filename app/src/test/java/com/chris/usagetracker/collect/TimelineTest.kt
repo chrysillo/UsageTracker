@@ -7,6 +7,7 @@ import com.chris.usagetracker.collect.EventType.SCREEN_INTERACTIVE
 import com.chris.usagetracker.collect.EventType.SCREEN_NON_INTERACTIVE
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 class TimelineTest {
@@ -25,9 +26,9 @@ class TimelineTest {
             Ev(10 * min, SCREEN_NON_INTERACTIVE, "android"),
         )
         val t = buildTimeline(ev, 0, 60 * min)
-        assertEquals(listOf(Interval("a", 2 * min, 8 * min), Interval("b", 8 * min, 10 * min)), t.foreground)
-        assertEquals(listOf(Interval("screen", 0, 10 * min)), t.screenOn)
-        assertEquals(listOf("a", "b"), t.launches.map { it.first })
+        assertEquals(listOf(AppSpan("a", 2 * min, 8 * min), AppSpan("b", 8 * min, 10 * min)), t.foreground)
+        assertEquals(listOf(Span(0, 10 * min)), t.screenOn)
+        assertEquals(listOf(Launch("a", 2 * min), Launch("b", 8 * min)), t.launches)
         assertEquals(1, t.unlocks.size)
     }
 
@@ -39,30 +40,30 @@ class TimelineTest {
             Ev(3 * min, ACTIVITY_PAUSED, "a"),
         )
         val t = buildTimeline(ev, 0, 10 * min)
-        assertEquals(listOf(Interval("a", 0, 3 * min)), t.foreground)
-        assertEquals(listOf(Interval("screen", 0, 10 * min)), t.screenOn)
+        assertEquals(listOf(AppSpan("a", 0, 3 * min)), t.foreground)
+        assertEquals(listOf(Span(0, 10 * min)), t.screenOn)
         assertEquals(0, t.launches.size)
     }
 
     @Test
     fun splitsAtMidnight() {
         val day = 24 * 60 * min
-        val parts = splitByDay(Interval("a", day - 10 * min, day + 5 * min), ZoneOffset.UTC)
-        assertEquals(listOf("1970-01-01", "1970-01-02"), parts.map { it.first })
+        val parts = splitByDay(AppSpan("a", day - 10 * min, day + 5 * min), ZoneOffset.UTC)
+        assertEquals(listOf(LocalDate.of(1970, 1, 1), LocalDate.of(1970, 1, 2)), parts.map { it.first })
         assertEquals(listOf(10 * min, 5 * min), parts.map { it.second.length })
     }
 
     @Test
     fun batteryDropSharedByScreenAndApps() {
         val samples = listOf(Sample(0, 100f, false), Sample(60 * min, 90f, false))
-        val screen = listOf(Interval("screen", 0, 30 * min))
-        val fg = listOf(Interval("a", 0, 20 * min), Interval("b", 20 * min, 30 * min))
+        val screen = listOf(Span(0, 30 * min))
+        val fg = listOf(AppSpan("a", 0, 20 * min), AppSpan("b", 20 * min, 30 * min))
         val r = attributeBattery(samples, fg, screen, ZoneOffset.UTC)
-        val d = "1970-01-01"
+        val d = LocalDate.of(1970, 1, 1)
         // on = 30, off = 30 weighted 0.25 -> on share = 30 / 37.5 = 0.8 of a 10 point drop
-        assertEquals(2.0, r.getValue(d to SCREEN_OFF), 1e-9)
-        assertEquals(8.0 * 2 / 3, r.getValue(d to "a"), 1e-9)
-        assertEquals(8.0 / 3, r.getValue(d to "b"), 1e-9)
+        assertEquals(2.0, r.getValue(DayConsumer(d, Consumer.ScreenOff)), 1e-9)
+        assertEquals(8.0 * 2 / 3, r.getValue(DayConsumer(d, Consumer.App("a"))), 1e-9)
+        assertEquals(8.0 / 3, r.getValue(DayConsumer(d, Consumer.App("b"))), 1e-9)
         assertEquals(10.0, r.values.sum(), 1e-9)
     }
 

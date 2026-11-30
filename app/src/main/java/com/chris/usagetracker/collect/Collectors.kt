@@ -13,6 +13,7 @@ import android.os.Process
 import com.chris.usagetracker.data.AppBattery
 import com.chris.usagetracker.data.AppUsage
 import com.chris.usagetracker.data.BatterySample
+import com.chris.usagetracker.data.BatterySource
 import com.chris.usagetracker.data.DataLock
 import com.chris.usagetracker.data.Db
 import com.chris.usagetracker.data.Prefs
@@ -92,6 +93,14 @@ const val MIN_APP_MS = 5_000L
 /** Bump when the rules for what gets recorded change; forces a rebuild and full re-upload. */
 const val DATA_VERSION = 2
 
+private data class DayApp(val day: LocalDate, val pkg: String)
+
+private class UsageTotals {
+    var fgMs = 0L
+    var launches = 0
+    var lastUsed = 0L
+}
+
 /** Rebuilds the stored usage from the system's own usage history; cheap to run every few hours. */
 class UsageCollector(private val ctx: Context) {
     private val db = Db.get(ctx)
@@ -115,41 +124,43 @@ class UsageCollector(private val ctx: Context) {
         val last = prefs.lastCollect.takeIf { it > 0 } ?: (now - 7L * 24 * 3600 * 1000)
         val fromDate = Instant.ofEpochMilli(minOf(last, now)).atZone(zone).toLocalDate()
         val from = startOfDay(fromDate, zone)
-        val fromDay = fromDate.toString()
 
         val raw = buildTimeline(readEvents(from - 2 * 3600 * 1000, now), from, now)
         // Only apps a person opens count; time on the home screen or in system UI
         // becomes "screen on (system / other)" in the battery estimate.
         val tl = raw.copy(
-            foreground = raw.foreground.filter { isUserApp(it.key) },
-            launches = raw.launches.filter { isUserApp(it.first) },
+            foreground = raw.foreground.filter { isUserApp(it.pkg) },
+            launches = raw.launches.filter { isUserApp(it.pkg) },
         )
 
-        val usage = HashMap<Pair<String, String>, LongArray>() // fg ms, launches, last used
-        tl.foreground.flatMap { splitByDay(it, zone) }.forEach { (day, i) ->
-            val a = usage.getOrPut(day to i.key) { LongArray(3) }
-            a[0] += i.length; a[2] = maxOf(a[2], i.end)
+        val usage = HashMap<DayApp, UsageTotals>()
+        for (app in tl.foreground) {
+            for ((day, piece) in splitByDay(app, zone)) {
+                val t = usage.getOrPut(DayApp(day, app.pkg)) { UsageTotals() }
+                t.fgMs += piece.length
+                t.lastUsed = maxOf(t.lastUsed, piece.end)
+            }
         }
-        tl.launches.forEach { (pkg, ts) -> usage.getOrPut(dayOf(ts, zone) to pkg) { LongArray(3) }[1]++ }
-        val usageRows = usage.filterValues { it[0] >= MIN_APP_MS }
-            .map { (k, a) -> AppUsage(k.first, k.second, label(k.second), a[0], a[1].toInt(), a[2]) }
+        tl.launches.forEach { l -> usage.getOrPut(DayApp(dayOf(l.ts, zone), l.pkg)) { UsageTotals() }.launches++ }
+        val usageRows = usage.filterValues { it.fgMs >= MIN_APP_MS }
+            .map { (k, t) -> AppUsage(k.day, k.pkg, label(k.pkg), t.fgMs, t.launches, t.lastUsed) }
         val sessions = tl.screenOn.flatMap { splitByDay(it, zone) }.map { (d, i) -> ScreenSession(d, i.start, i.end) }
         val unlocks = tl.unlocks.groupingBy { dayOf(it, zone) }.eachCount().map { (d, n) -> Unlocks(d, n) }
 
-        val samples = db.samples(from - 3600 * 1000, now).map { Sample(it.ts, it.level, it.charging) }
+        val samples = db.samples(from - 3600 * 1000, now).map { it.toSample() }
         val estimates = attributeBattery(samples, tl.foreground, tl.screenOn, zone)
-            .filterKeys { it.first >= fromDay }
-            .map { (k, v) -> AppBattery(k.first, k.second, "estimate", v, "pct") }
+            .filterKeys { it.day >= fromDate }
+            .map { (k, v) -> AppBattery(k.day, k.consumer, BatterySource.ESTIMATE, v) }
 
-        db.replaceDays(fromDay, usageRows, sessions, unlocks, estimates)
+        db.replaceDays(fromDate, usageRows, sessions, unlocks, estimates)
 
         SystemBatteryStats.read(ctx)?.let { sys ->
-            val today = LocalDate.now(zone).toString()
-            db.replaceSystemBattery(today, sys.map { (pkg, mah) -> AppBattery(today, pkg, "system", mah, "mah") })
+            val today = LocalDate.now(zone)
+            db.replaceSystemBattery(today, sys.map { (pkg, mah) -> AppBattery(today, Consumer.App(pkg), BatterySource.SYSTEM, mah) })
         }
 
         prefs.lastCollect = now
-        prefs.uploadFromDay = UploadCheckpoint.afterCollect(prefs.uploadFromDay, fromDay)
+        prefs.uploadFromDay = UploadCheckpoint.afterCollect(prefs.uploadFromDay, fromDate)
     }
 
     private fun readEvents(from: Long, to: Long): List<Ev> {

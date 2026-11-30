@@ -2,20 +2,40 @@ package com.chris.usagetracker.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.chris.usagetracker.collect.Consumer
+import com.chris.usagetracker.collect.TimeRange
+import java.time.LocalDate
 
-data class AppUsage(val day: String, val pkg: String, val label: String, val fgMs: Long, val launches: Int, val lastUsed: Long)
-data class ScreenSession(val day: String, val start: Long, val end: Long)
-data class Unlocks(val day: String, val count: Int)
+data class AppUsage(val day: LocalDate, val pkg: String, val label: String, val fgMs: Long, val launches: Int, val lastUsed: Long)
+data class ScreenSession(val day: LocalDate, override val start: Long, override val end: Long) : TimeRange
+data class Unlocks(val day: LocalDate, val count: Int)
 data class BatterySample(
     val ts: Long, val level: Float, val charging: Boolean, val plug: Int, val tempC: Float,
     val voltageMv: Int, val currentUa: Long?, val chargeUah: Long?,
 )
-/** [unit] is "pct" for estimates (battery percentage points) or "mah" for system figures. */
-data class AppBattery(val day: String, val pkg: String, val source: String, val amount: Double, val unit: String)
 
-/** Local store. Days are local dates as yyyy-MM-dd; times are epoch milliseconds. */
+/** Where a per-app battery figure comes from; each source has one unit. */
+enum class BatterySource(val key: String, val unit: String) {
+    /** Estimated from screen time and readings, in percentage points of battery. */
+    ESTIMATE("estimate", "pct"),
+
+    /** The system's own figure, in mAh since the last full charge. */
+    SYSTEM("system", "mah");
+
+    companion object {
+        fun of(key: String) = entries.first { it.key == key }
+    }
+}
+
+data class AppBattery(val day: LocalDate, val consumer: Consumer, val source: BatterySource, val amount: Double)
+
+/**
+ * Local store. Days are stored as yyyy-MM-dd text, which sorts like the dates themselves;
+ * times are epoch milliseconds. Day ranges are inclusive, and a null end means no end.
+ */
 class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", null, 1) {
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -37,27 +57,31 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", n
 
     /** Replaces everything recorded for days on or after [fromDay] with freshly computed rows. */
     fun replaceDays(
-        fromDay: String, usage: List<AppUsage>, sessions: List<ScreenSession>,
+        fromDay: LocalDate, usage: List<AppUsage>, sessions: List<ScreenSession>,
         unlocks: List<Unlocks>, estimates: List<AppBattery>,
     ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val arg = arrayOf(fromDay)
+            val arg = arrayOf(fromDay.toString())
             db.delete("app_usage", "day >= ?", arg)
             db.delete("screen_session", "day >= ?", arg)
             db.delete("unlocks", "day >= ?", arg)
-            db.delete("app_battery", "day >= ? AND source = 'estimate'", arg)
+            db.delete("app_battery", "day >= ? AND source = '${BatterySource.ESTIMATE.key}'", arg)
             usage.forEach { u ->
                 db.insert("app_usage", null, ContentValues().apply {
-                    put("day", u.day); put("pkg", u.pkg); put("label", u.label); put("fg_ms", u.fgMs)
+                    put("day", u.day.toString()); put("pkg", u.pkg); put("label", u.label); put("fg_ms", u.fgMs)
                     put("launches", u.launches); put("last_used", u.lastUsed)
                 })
             }
             sessions.forEach { s ->
-                db.insert("screen_session", null, ContentValues().apply { put("day", s.day); put("start", s.start); put("end", s.end) })
+                db.insert("screen_session", null, ContentValues().apply {
+                    put("day", s.day.toString()); put("start", s.start); put("end", s.end)
+                })
             }
-            unlocks.forEach { u -> db.insert("unlocks", null, ContentValues().apply { put("day", u.day); put("count", u.count) }) }
+            unlocks.forEach { u ->
+                db.insert("unlocks", null, ContentValues().apply { put("day", u.day.toString()); put("count", u.count) })
+            }
             estimates.forEach { putBattery(db, it) }
             db.setTransactionSuccessful()
         } finally {
@@ -66,11 +90,11 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", n
     }
 
     /** Replaces the system figures for [day] (they are a running total since the last full charge). */
-    fun replaceSystemBattery(day: String, rows: List<AppBattery>) {
+    fun replaceSystemBattery(day: LocalDate, rows: List<AppBattery>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("app_battery", "day = ? AND source = 'system'", arrayOf(day))
+            db.delete("app_battery", "day = ? AND source = '${BatterySource.SYSTEM.key}'", arrayOf(day.toString()))
             rows.forEach { putBattery(db, it) }
             db.setTransactionSuccessful()
         } finally {
@@ -80,19 +104,20 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", n
 
     private fun putBattery(db: SQLiteDatabase, b: AppBattery) {
         db.insertWithOnConflict("app_battery", null, ContentValues().apply {
-            put("day", b.day); put("pkg", b.pkg); put("source", b.source); put("amount", b.amount); put("unit", b.unit)
+            put("day", b.day.toString()); put("pkg", b.consumer.key); put("source", b.source.key)
+            put("amount", b.amount); put("unit", b.source.unit)
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     /** Earliest day with any per-day row, or null when there is none. */
-    fun firstDay(): String? = query(
+    fun firstDay(): LocalDate? = query(
         "SELECT MIN(d) FROM (SELECT MIN(day) d FROM app_usage UNION ALL SELECT MIN(day) FROM screen_session" +
             " UNION ALL SELECT MIN(day) FROM unlocks UNION ALL SELECT MIN(day) FROM app_battery)",
-    ) { if (it.isNull(0)) null else it.getString(0) }.firstOrNull()
+    ) { if (it.isNull(0)) null else LocalDate.parse(it.getString(0)) }.firstOrNull()
 
-    fun prune(beforeDay: String, beforeTs: Long) {
+    fun prune(beforeDay: LocalDate, beforeTs: Long) {
         val db = writableDatabase
-        val arg = arrayOf(beforeDay)
+        val arg = arrayOf(beforeDay.toString())
         db.delete("app_usage", "day < ?", arg)
         db.delete("screen_session", "day < ?", arg)
         db.delete("unlocks", "day < ?", arg)
@@ -100,18 +125,18 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", n
         db.delete("battery_sample", "ts < ?", arrayOf(beforeTs.toString()))
     }
 
-    fun appUsage(fromDay: String, toDay: String = "9999"): List<AppUsage> =
-        query("SELECT day, pkg, label, fg_ms, launches, last_used FROM app_usage WHERE day >= ? AND day <= ?", fromDay, toDay) {
-            AppUsage(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4), it.getLong(5))
+    fun appUsage(from: LocalDate, to: LocalDate? = null): List<AppUsage> =
+        queryDays("SELECT day, pkg, label, fg_ms, launches, last_used FROM app_usage", from, to) {
+            AppUsage(it.day(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4), it.getLong(5))
         }
 
-    fun sessions(fromDay: String, toDay: String = "9999"): List<ScreenSession> =
-        query("SELECT day, start, `end` FROM screen_session WHERE day >= ? AND day <= ? ORDER BY start", fromDay, toDay) {
-            ScreenSession(it.getString(0), it.getLong(1), it.getLong(2))
+    fun sessions(from: LocalDate, to: LocalDate? = null): List<ScreenSession> =
+        queryDays("SELECT day, start, `end` FROM screen_session", from, to, orderBy = "start") {
+            ScreenSession(it.day(0), it.getLong(1), it.getLong(2))
         }
 
-    fun unlocks(fromDay: String, toDay: String = "9999"): List<Unlocks> =
-        query("SELECT day, count FROM unlocks WHERE day >= ? AND day <= ?", fromDay, toDay) { Unlocks(it.getString(0), it.getInt(1)) }
+    fun unlocks(from: LocalDate, to: LocalDate? = null): List<Unlocks> =
+        queryDays("SELECT day, count FROM unlocks", from, to) { Unlocks(it.day(0), it.getInt(1)) }
 
     fun samples(fromTs: Long, toTs: Long = Long.MAX_VALUE): List<BatterySample> =
         query(
@@ -124,12 +149,22 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "usage.db", n
             )
         }
 
-    fun appBattery(fromDay: String, toDay: String = "9999"): List<AppBattery> =
-        query("SELECT day, pkg, source, amount, unit FROM app_battery WHERE day >= ? AND day <= ?", fromDay, toDay) {
-            AppBattery(it.getString(0), it.getString(1), it.getString(2), it.getDouble(3), it.getString(4))
+    fun appBattery(from: LocalDate, to: LocalDate? = null): List<AppBattery> =
+        queryDays("SELECT day, pkg, source, amount FROM app_battery", from, to) {
+            AppBattery(it.day(0), Consumer.of(it.getString(1)), BatterySource.of(it.getString(2)), it.getDouble(3))
         }
 
-    private fun <T> query(sql: String, vararg args: String, map: (android.database.Cursor) -> T): List<T> =
+    private fun Cursor.day(i: Int): LocalDate = LocalDate.parse(getString(i))
+
+    private fun <T> queryDays(
+        select: String, from: LocalDate, to: LocalDate?, orderBy: String? = null, map: (Cursor) -> T,
+    ): List<T> {
+        val where = if (to == null) " WHERE day >= ?" else " WHERE day >= ? AND day <= ?"
+        val args = listOfNotNull(from.toString(), to?.toString()).toTypedArray()
+        return query(select + where + (orderBy?.let { " ORDER BY $it" } ?: ""), *args, map = map)
+    }
+
+    private fun <T> query(sql: String, vararg args: String, map: (Cursor) -> T): List<T> =
         readableDatabase.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(map(c)) } }
 
     companion object {

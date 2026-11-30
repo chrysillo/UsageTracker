@@ -16,10 +16,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.chris.usagetracker.collect.Sample
+import com.chris.usagetracker.collect.TimeRange
 import com.chris.usagetracker.collect.chargingSpans
 import com.chris.usagetracker.collect.drainPerHourByDay
 import com.chris.usagetracker.collect.startOfDay
+import com.chris.usagetracker.collect.toSample
+import com.chris.usagetracker.data.BatterySource
 import com.chris.usagetracker.data.BatterySample
 import com.chris.usagetracker.data.Db
 import java.time.Instant
@@ -32,8 +34,8 @@ private class BatteryData(
     val from: Long,
     val to: Long,
     val samples: List<BatterySample>,
-    val charging: List<Pair<Long, Long>>,
-    val screenOn: List<Pair<Long, Long>>,
+    val charging: List<TimeRange>,
+    val screenOn: List<TimeRange>,
     val drainPerHour: List<Float>,
     val estimate: List<Pair<String, Double>>, // name, percentage points
     val system: List<Pair<String, Double>>, // name, mAh
@@ -45,25 +47,25 @@ private fun loadBattery(db: Db, range: Range): BatteryData {
     val from = startOfDay(dates.first(), zone)
     val to = System.currentTimeMillis()
     val samples = db.samples(from, to)
-    val fromDay = dates.first().toString()
-    val toDay = dates.last().toString()
+    val fromDay = dates.first()
+    val toDay = dates.last()
 
-    val readings = samples.map { Sample(it.ts, it.level, it.charging) }
+    val readings = samples.map { it.toSample() }
     val charging = chargingSpans(readings)
     val drain = drainPerHourByDay(readings, zone)
-    val drainPerHour = dates.map { (drain[it.toString()] ?: 0.0).toFloat() }
+    val drainPerHour = dates.map { (drain[it] ?: 0.0).toFloat() }
 
     val labels = db.appUsage(fromDay, toDay).associate { it.pkg to it.label }
     val battery = db.appBattery(fromDay, toDay)
-    val estimate = battery.filter { it.source == "estimate" }.groupBy { it.pkg }
-        .map { (pkg, v) -> displayName(pkg, labels) to v.sumOf { it.amount } }.sortedByDescending { it.second }
-    val latestSystemDay = battery.filter { it.source == "system" }.maxOfOrNull { it.day }
-    val system = battery.filter { it.source == "system" && it.day == latestSystemDay }
-        .map { displayName(it.pkg, labels) to it.amount }.sortedByDescending { it.second }
+    val estimate = battery.filter { it.source == BatterySource.ESTIMATE }.groupBy { it.consumer }
+        .map { (c, v) -> displayName(c, labels) to v.sumOf { it.amount } }.sortedByDescending { it.second }
+    val latestSystemDay = battery.filter { it.source == BatterySource.SYSTEM }.maxOfOrNull { it.day }
+    val system = battery.filter { it.source == BatterySource.SYSTEM && it.day == latestSystemDay }
+        .map { displayName(it.consumer, labels) to it.amount }.sortedByDescending { it.second }
 
     return BatteryData(
         dates, from, to, samples, charging,
-        db.sessions(fromDay, toDay).map { it.start to it.end }, drainPerHour, estimate, system,
+        db.sessions(fromDay, toDay), drainPerHour, estimate, system,
     )
 }
 
@@ -92,8 +94,8 @@ fun BatteryScreen(db: Db, range: Range, refresh: Int) {
                 LineChart(
                     d.samples.map { x(it.ts) to it.level }, 0f, xMax, 0f, 100f, SeriesColors[0], xLabels,
                     { "${it.toInt()}%" },
-                    bands = d.charging.map { x(it.first) to x(it.second) },
-                    marks = d.screenOn.map { x(it.first) to x(it.second) },
+                    bands = d.charging.map { x(it.start) to x(it.end) },
+                    marks = d.screenOn.map { x(it.start) to x(it.end) },
                 )
             }
         }

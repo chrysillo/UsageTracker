@@ -12,8 +12,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.chris.usagetracker.collect.SCREEN_OFF
-import com.chris.usagetracker.collect.SCREEN_OTHER
+import com.chris.usagetracker.collect.Consumer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -37,10 +36,10 @@ fun formatDuration(ms: Long): String {
     }
 }
 
-fun displayName(pkg: String, labels: Map<String, String>): String = when (pkg) {
-    SCREEN_OFF -> "Screen off / background"
-    SCREEN_OTHER -> "Screen on (system / other)"
-    else -> labels[pkg] ?: pkg
+fun displayName(c: Consumer, labels: Map<String, String>): String = when (c) {
+    Consumer.ScreenOff -> "Screen off / background"
+    Consumer.ScreenOther -> "Screen on (system / other)"
+    is Consumer.App -> labels[c.pkg] ?: c.pkg
 }
 
 /** Loads data off the main thread whenever any key changes. */

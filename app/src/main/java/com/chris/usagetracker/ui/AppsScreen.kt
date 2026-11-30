@@ -20,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.chris.usagetracker.collect.Consumer
+import com.chris.usagetracker.data.BatterySource
 import com.chris.usagetracker.data.Db
 import java.time.LocalDate
 
@@ -27,12 +29,12 @@ private class AppRow(val pkg: String, val label: String, val totalMs: Long, val 
 
 private fun loadApps(db: Db, range: Range): Pair<List<LocalDate>, List<AppRow>> {
     val dates = range.dates()
-    val usage = db.appUsage(dates.first().toString(), dates.last().toString())
+    val usage = db.appUsage(dates.first(), dates.last())
     val rows = usage.groupBy { it.pkg }.map { (pkg, rows) ->
         val byDay = rows.associateBy { it.day }
         AppRow(
             pkg, rows.first().label, rows.sumOf { it.fgMs }, rows.sumOf { it.launches },
-            dates.map { (byDay[it.toString()]?.fgMs ?: 0L) / 60_000f },
+            dates.map { (byDay[it]?.fgMs ?: 0L) / 60_000f },
         )
     }.filter { it.totalMs > 0 }.sortedByDescending { it.totalMs }
     return dates to rows
@@ -82,18 +84,19 @@ private class AppDetailData(
 
 private fun loadDetail(db: Db, pkg: String, range: Range): AppDetailData {
     val dates = range.dates()
-    val from = dates.first().toString()
-    val to = dates.last().toString()
+    val from = dates.first()
+    val to = dates.last()
     val rows = db.appUsage(from, to).filter { it.pkg == pkg }.associateBy { it.day }
     val battery = db.appBattery(from, to)
-    val est = battery.filter { it.source == "estimate" }
-    val mine = est.filter { it.pkg == pkg }.sumOf { it.amount }
+    val app = Consumer.App(pkg)
+    val est = battery.filter { it.source == BatterySource.ESTIMATE }
+    val mine = est.filter { it.consumer == app }.sumOf { it.amount }
     val all = est.sumOf { it.amount }
-    val sys = battery.filter { it.source == "system" && it.pkg == pkg }.maxByOrNull { it.day }?.amount
+    val sys = battery.filter { it.source == BatterySource.SYSTEM && it.consumer == app }.maxByOrNull { it.day }?.amount
     return AppDetailData(
         rows.values.firstOrNull()?.label ?: pkg, dates,
-        dates.map { (rows[it.toString()]?.fgMs ?: 0L) / 60_000f },
-        dates.map { rows[it.toString()]?.launches ?: 0 },
+        dates.map { (rows[it]?.fgMs ?: 0L) / 60_000f },
+        dates.map { rows[it]?.launches ?: 0 },
         mine, if (all > 0) mine / all else 0.0, sys,
     )
 }

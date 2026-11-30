@@ -28,31 +28,15 @@ class Uploader(ctx: Context) {
 
     private fun send(): Outcome {
         // Today keeps changing, so after a success the next upload starts again from this day.
-        val today = LocalDate.now().toString()
+        val today = LocalDate.now()
         val fromDay = UploadCheckpoint.uploadFrom(prefs.uploadFromDay, db.firstDay(), today)
         val sinceTs = prefs.lastUploadedSampleTs
         val samples = db.samples(sinceTs + 1)
-        val body = JSONObject().apply {
-            put("device_id", prefs.deviceId)
-            put("from_day", fromDay)
-            put("app_usage", JSONArray(db.appUsage(fromDay).map {
-                JSONObject().put("day", it.day).put("pkg", it.pkg).put("label", it.label)
-                    .put("fg_ms", it.fgMs).put("launches", it.launches).put("last_used", it.lastUsed)
-            }))
-            put("screen_sessions", JSONArray(db.sessions(fromDay).map {
-                JSONObject().put("day", it.day).put("start", it.start).put("end", it.end)
-            }))
-            put("unlocks", JSONArray(db.unlocks(fromDay).map { JSONObject().put("day", it.day).put("count", it.count) }))
-            put("battery_samples", JSONArray(samples.map {
-                JSONObject().put("ts", it.ts).put("level", it.level.toDouble()).put("charging", it.charging)
-                    .put("plug", it.plug).put("temp_c", it.tempC.toDouble()).put("voltage_mv", it.voltageMv)
-                    .put("current_ua", it.currentUa ?: JSONObject.NULL).put("charge_uah", it.chargeUah ?: JSONObject.NULL)
-            }))
-            put("app_battery", JSONArray(db.appBattery(fromDay).map {
-                JSONObject().put("day", it.day).put("pkg", it.pkg).put("source", it.source)
-                    .put("amount", it.amount).put("unit", it.unit)
-            }))
-        }.toString().toByteArray()
+        val payload = UploadPayload.body(
+            prefs.deviceId, fromDay, db.appUsage(fromDay), db.sessions(fromDay), db.unlocks(fromDay),
+            samples, db.appBattery(fromDay),
+        )
+        val body = toJson(payload).toString().toByteArray()
 
         val now = System.currentTimeMillis()
         val code = try {
@@ -88,5 +72,12 @@ class Uploader(ctx: Context) {
             code in 400..499 -> { prefs.lastSyncOk = false; prefs.lastSyncResult = "the Worker rejected the upload ($code)"; Outcome.FAILED }
             else -> { prefs.lastSyncOk = false; prefs.lastSyncResult = "server error ($code), will retry"; Outcome.RETRY }
         }
+    }
+
+    private fun toJson(v: Any?): Any = when (v) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> JSONObject().apply { v.forEach { (k, x) -> put(k as String, toJson(x)) } }
+        is List<*> -> JSONArray().apply { v.forEach { put(toJson(it)) } }
+        else -> v
     }
 }

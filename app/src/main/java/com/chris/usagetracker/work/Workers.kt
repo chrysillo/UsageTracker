@@ -29,7 +29,7 @@ class SampleWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         if (now - prefs.lastCollect > COLLECT_EVERY_MS) {
             UsageCollector(ctx).run(now)
             val keep = prefs.retentionDays.toLong()
-            db.prune(LocalDate.now().minusDays(keep).toString(), now - TimeUnit.DAYS.toMillis(keep))
+            db.prune(LocalDate.now().minusDays(keep), now - TimeUnit.DAYS.toMillis(keep))
         }
         return Result.success()
     }

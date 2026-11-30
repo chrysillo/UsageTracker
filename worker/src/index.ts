@@ -108,18 +108,45 @@ async function readJson(req: Request): Promise<Payload> {
   return JSON.parse(new TextDecoder().decode(all));
 }
 
-function validate(p: Payload): string | null {
+type Row = Record<string, unknown>;
+
+const isText = (v: unknown, max = 512) => typeof v === "string" && v.length > 0 && v.length <= max;
+const isInt = (v: unknown) => Number.isSafeInteger(v);
+const isCount = (v: unknown) => isInt(v) && (v as number) >= 0;
+const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const isIntOrNull = (v: unknown) => v === null || isInt(v);
+const isDay = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+/** Battery figure sources and the one unit each is recorded in (BatterySource on the phone). */
+const UNIT_OF: Record<string, string> = { estimate: "pct", system: "mah" };
+
+/** One check per table; every field the phone sends must have the type `Payload` declares. */
+const ROW_CHECKS: Record<Exclude<keyof Payload, "device_id" | "from_day">, (r: Row) => boolean> = {
+  app_usage: (r) =>
+    isDay(r.day) && isText(r.pkg) && typeof r.label === "string" && isCount(r.fg_ms) && isCount(r.launches) && isInt(r.last_used),
+  screen_sessions: (r) => isDay(r.day) && isInt(r.start) && isInt(r.end) && (r.end as number) > (r.start as number),
+  unlocks: (r) => isDay(r.day) && isCount(r.count),
+  battery_samples: (r) =>
+    isInt(r.ts) && isNum(r.level) && (r.level as number) >= 0 && (r.level as number) <= 100 &&
+    typeof r.charging === "boolean" && isInt(r.plug) && isNum(r.temp_c) && isInt(r.voltage_mv) &&
+    isIntOrNull(r.current_ua) && isIntOrNull(r.charge_uah),
+  app_battery: (r) =>
+    isDay(r.day) && isText(r.pkg) && typeof r.source === "string" && r.source in UNIT_OF &&
+    r.unit === UNIT_OF[r.source] && isNum(r.amount) && (r.amount as number) >= 0,
+};
+
+export function validate(p: Payload): string | null {
   if (typeof p !== "object" || p === null) return "body must be an object";
   if (typeof p.device_id !== "string" || !/^[0-9a-f-]{36}$/.test(p.device_id)) return "bad device_id";
-  if (typeof p.from_day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(p.from_day)) return "bad from_day";
-  for (const k of ["app_usage", "screen_sessions", "unlocks", "battery_samples", "app_battery"] as const) {
-    if (!Array.isArray(p[k])) return `${k} must be an array`;
+  if (!isDay(p.from_day)) return "bad from_day";
+  for (const [table, check] of Object.entries(ROW_CHECKS)) {
+    const rows: unknown = p[table as keyof typeof ROW_CHECKS];
+    if (!Array.isArray(rows)) return `${table} must be an array`;
+    const bad = rows.findIndex((r) => typeof r !== "object" || r === null || !check(r as Row));
+    if (bad >= 0) return `${table}[${bad}] is malformed`;
   }
-  const dayOk = (d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= p.from_day;
-  if (![...p.app_usage, ...p.screen_sessions, ...p.unlocks, ...p.app_battery].every((r) => dayOk(r.day))) {
-    return "row with a bad day, or a day before from_day";
-  }
-  if (!p.battery_samples.every((s) => Number.isFinite(s.ts) && Number.isFinite(s.level))) return "bad battery sample";
+  const days = [...p.app_usage, ...p.screen_sessions, ...p.unlocks, ...p.app_battery];
+  if (!days.every((r) => r.day >= p.from_day)) return "row with a day before from_day";
   return null;
 }
 

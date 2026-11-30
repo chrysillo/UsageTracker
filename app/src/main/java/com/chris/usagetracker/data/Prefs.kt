@@ -2,6 +2,7 @@ package com.chris.usagetracker.data
 
 import android.content.Context
 import com.chris.usagetracker.BuildConfig
+import java.time.LocalDate
 import java.util.UUID
 
 /** Small settings and checkpoints, kept in app-private SharedPreferences. */
@@ -29,10 +30,10 @@ class Prefs(ctx: Context) {
         get() = p.getLong("last_collect", 0)
         set(v) = p.edit().putLong("last_collect", v).apply()
 
-    /** First day that changed since the last successful upload ("" means upload everything). */
-    var uploadFromDay: String
-        get() = p.getString("upload_from_day", "") ?: ""
-        set(v) = p.edit().putString("upload_from_day", v).apply()
+    /** First day that changed since the last successful upload; null until the first one. */
+    var uploadFromDay: LocalDate?
+        get() = p.getString("upload_from_day", null)?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+        set(v) = p.edit().putString("upload_from_day", v?.toString() ?: "").apply()
 
     var lastUploadedSampleTs: Long
         get() = p.getLong("last_uploaded_sample", 0)

@@ -3,7 +3,6 @@ package com.chris.usagetracker.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import com.chris.usagetracker.collect.Interval
 import com.chris.usagetracker.collect.minutesByHour
 import com.chris.usagetracker.data.Db
 import java.time.LocalDate
@@ -22,13 +21,13 @@ private class ScreenData(
 private fun loadScreen(db: Db, range: Range): ScreenData {
     val zone = ZoneId.systemDefault()
     val dates = range.dates()
-    val from = dates.first().toString()
-    val to = dates.last().toString()
+    val from = dates.first()
+    val to = dates.last()
     val usage = db.appUsage(from, to)
     val sessions = db.sessions(from, to)
     val unlocks = db.unlocks(from, to).associate { it.day to it.count }
-    val prevFrom = dates.first().minusDays(range.days.toLong()).toString()
-    val prevTo = dates.first().minusDays(1).toString()
+    val prevFrom = from.minusDays(range.days.toLong())
+    val prevTo = from.minusDays(1)
     val prevUnlocks = db.unlocks(prevFrom, prevTo).sumOf { it.count }
 
     val labels = usage.associate { it.pkg to it.label }
@@ -36,16 +35,16 @@ private fun loadScreen(db: Db, range: Range): ScreenData {
         .entries.sortedByDescending { it.value }.take(5).map { it.key }
     val byDay = usage.groupBy { it.day }
     val stacks = dates.map { d ->
-        val rows = byDay[d.toString()].orEmpty()
+        val rows = byDay[d].orEmpty()
         val parts = top.map { p -> rows.filter { it.pkg == p }.sumOf { it.fgMs } / 60_000f }
         parts + rows.filter { it.pkg !in top }.sumOf { it.fgMs } / 60_000f
     }
     val screenByDay = sessions.groupBy { it.day }.mapValues { (_, v) -> v.sumOf { it.end - it.start } }
 
-    val hourly = minutesByHour(sessions.filter { it.day == to }.map { Interval("screen", it.start, it.end) }, zone)
+    val hourly = minutesByHour(sessions.filter { it.day == to }, zone)
     return ScreenData(
-        dates, dates.map { screenByDay[it.toString()] ?: 0L }, top.map { labels[it] ?: it }, stacks,
-        hourly, dates.map { unlocks[it.toString()] ?: 0 }, prevUnlocks,
+        dates, dates.map { screenByDay[it] ?: 0L }, top.map { labels[it] ?: it }, stacks,
+        hourly, dates.map { unlocks[it] ?: 0 }, prevUnlocks,
     )
 }
 

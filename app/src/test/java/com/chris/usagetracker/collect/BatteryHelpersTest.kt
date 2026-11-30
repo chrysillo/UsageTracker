@@ -2,6 +2,8 @@ package com.chris.usagetracker.collect
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import com.chris.usagetracker.data.BatterySource
+import java.time.LocalDate
 import java.time.ZoneOffset
 
 class BatteryHelpersTest {
@@ -23,7 +25,7 @@ class BatteryHelpersTest {
         val day = 24 * hour
         val s = listOf(Sample(day - hour, 50f, false), Sample(day + 3 * hour, 42f, false))
         // 8 points over 4 hours; midpoint is 01:00 on the second day.
-        assertEquals(mapOf("1970-01-02" to 2.0), drainPerHourByDay(s, utc))
+        assertEquals(mapOf(LocalDate.of(1970, 1, 2) to 2.0), drainPerHourByDay(s, utc))
     }
 
     @Test
@@ -32,15 +34,31 @@ class BatteryHelpersTest {
             Sample(0, 20f, false), Sample(hour, 30f, true), Sample(2 * hour, 60f, true),
             Sample(3 * hour, 59f, false), Sample(4 * hour, 50f, true), Sample(5 * hour, 70f, true),
         )
-        assertEquals(listOf(hour to 3 * hour, 4 * hour to 5 * hour), chargingSpans(s))
+        assertEquals(listOf(Span(hour, 3 * hour), Span(4 * hour, 5 * hour)), chargingSpans(s))
     }
 
     @Test
     fun minutesByHourSplitsAtHourBoundaries() {
-        val m = minutesByHour(listOf(Interval("screen", 10 * hour + 50 * min, 12 * hour + 5 * min)), utc)
+        val m = minutesByHour(listOf(Span(10 * hour + 50 * min, 12 * hour + 5 * min)), utc)
         assertEquals(10f, m[10], 1e-4f)
         assertEquals(60f, m[11], 1e-4f)
         assertEquals(5f, m[12], 1e-4f)
         assertEquals(75f, m.sum(), 1e-4f)
+    }
+
+    @Test
+    fun consumerKeysRoundTrip() {
+        for (c in listOf(Consumer.ScreenOff, Consumer.ScreenOther, Consumer.App("com.example"))) {
+            assertEquals(c, Consumer.of(c.key))
+        }
+        assertEquals("~screen_off", Consumer.ScreenOff.key)
+        assertEquals("~screen_other", Consumer.ScreenOther.key)
+    }
+
+    @Test
+    fun batterySourceKeysAndUnitsMatchTheWorker() {
+        assertEquals("estimate" to "pct", BatterySource.ESTIMATE.key to BatterySource.ESTIMATE.unit)
+        assertEquals("system" to "mah", BatterySource.SYSTEM.key to BatterySource.SYSTEM.unit)
+        for (s in BatterySource.entries) assertEquals(s, BatterySource.of(s.key))
     }
 }

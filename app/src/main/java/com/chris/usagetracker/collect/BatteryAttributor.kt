@@ -1,12 +1,41 @@
 package com.chris.usagetracker.collect
 
+import com.chris.usagetracker.data.BatterySample
+import java.time.LocalDate
 import java.time.ZoneId
 
 data class Sample(val ts: Long, val level: Float, val charging: Boolean)
 
-/** Pseudo-packages for drain that isn't tied to a foreground app. */
-const val SCREEN_OFF = "~screen_off"
-const val SCREEN_OTHER = "~screen_other"
+fun BatterySample.toSample() = Sample(ts, level, charging)
+
+/** What a share of the battery is charged to: an app, or drain not tied to a foreground app. */
+sealed interface Consumer {
+    /** Stored and uploaded form: the package name, or a `~` pseudo-package. */
+    val key: String
+
+    data class App(val pkg: String) : Consumer {
+        override val key get() = pkg
+    }
+
+    data object ScreenOff : Consumer {
+        override val key = "~screen_off"
+    }
+
+    data object ScreenOther : Consumer {
+        override val key = "~screen_other"
+    }
+
+    companion object {
+        fun of(key: String): Consumer = when (key) {
+            ScreenOff.key -> ScreenOff
+            ScreenOther.key -> ScreenOther
+            else -> App(key)
+        }
+    }
+}
+
+/** One day's share for one consumer. */
+data class DayConsumer(val day: LocalDate, val consumer: Consumer)
 
 /** How much a minute with the screen off drains compared with a minute with it on. */
 const val SCREEN_OFF_WEIGHT = 0.25
@@ -15,20 +44,21 @@ const val SCREEN_OFF_WEIGHT = 0.25
 const val MAX_GAP_MS = 6 * 60 * 60 * 1000L
 
 /**
- * Estimates battery use per app per day, in percentage points of battery.
+ * Estimates battery use per consumer per day, in percentage points of battery.
  *
  * For each pair of consecutive samples while discharging, the level drop is split between the
  * screen-on and screen-off time in the interval (screen-off minutes weighted by [SCREEN_OFF_WEIGHT]).
- * The screen-on part is shared among apps by their foreground time; any rest goes to [SCREEN_OTHER],
- * and the screen-off part goes to [SCREEN_OFF]. The interval counts towards the day of its midpoint.
+ * The screen-on part is shared among apps by their foreground time; any rest goes to
+ * [Consumer.ScreenOther], and the screen-off part goes to [Consumer.ScreenOff]. The interval
+ * counts towards the day of its midpoint.
  */
 fun attributeBattery(
     samples: List<Sample>,
-    foreground: List<Interval>,
-    screenOn: List<Interval>,
+    foreground: List<AppSpan>,
+    screenOn: List<TimeRange>,
     zone: ZoneId,
-): Map<Pair<String, String>, Double> {
-    val out = HashMap<Pair<String, String>, Double>()
+): Map<DayConsumer, Double> {
+    val out = HashMap<DayConsumer, Double>()
     for ((a, b) in dischargePairs(samples)) {
         val drop = (a.level - b.level).toDouble()
         if (drop <= 0) continue
@@ -38,19 +68,19 @@ fun attributeBattery(
         val off = length - on
         val onPart = drop * on / (on + SCREEN_OFF_WEIGHT * off)
         val day = midpointDay(a, b, zone)
-        fun put(key: String, v: Double) { if (v > 0) out.merge(day to key, v, Double::plus) }
+        fun put(c: Consumer, v: Double) { if (v > 0) out.merge(DayConsumer(day, c), v, Double::plus) }
 
-        put(SCREEN_OFF, drop - onPart)
+        put(Consumer.ScreenOff, drop - onPart)
         if (on > 0) {
             val perApp = HashMap<String, Long>()
             for (i in foreground) {
                 val o = overlap(a.ts, b.ts, i)
-                if (o > 0) perApp.merge(i.key, o, Long::plus)
+                if (o > 0) perApp.merge(i.pkg, o, Long::plus)
             }
             val appTotal = perApp.values.sum().coerceAtMost(on)
             val scale = if (perApp.values.sum() > on) on.toDouble() / perApp.values.sum() else 1.0
-            perApp.forEach { (pkg, ms) -> put(pkg, onPart * ms * scale / on) }
-            put(SCREEN_OTHER, onPart * (on - appTotal) / on)
+            perApp.forEach { (pkg, ms) -> put(Consumer.App(pkg), onPart * ms * scale / on) }
+            put(Consumer.ScreenOther, onPart * (on - appTotal) / on)
         }
     }
     return out
@@ -63,12 +93,12 @@ fun dischargePairs(samples: List<Sample>): List<Pair<Sample, Sample>> =
     }
 
 /** A pair of readings counts towards the day of its midpoint. */
-fun midpointDay(a: Sample, b: Sample, zone: ZoneId): String = dayOf(a.ts + (b.ts - a.ts) / 2, zone)
+fun midpointDay(a: Sample, b: Sample, zone: ZoneId): LocalDate = dayOf(a.ts + (b.ts - a.ts) / 2, zone)
 
 /** Average drain while unplugged, in percentage points per hour, by day. */
-fun drainPerHourByDay(samples: List<Sample>, zone: ZoneId): Map<String, Double> {
-    val drop = HashMap<String, Double>()
-    val ms = HashMap<String, Long>()
+fun drainPerHourByDay(samples: List<Sample>, zone: ZoneId): Map<LocalDate, Double> {
+    val drop = HashMap<LocalDate, Double>()
+    val ms = HashMap<LocalDate, Long>()
     for ((a, b) in dischargePairs(samples)) {
         val day = midpointDay(a, b, zone)
         drop.merge(day, (a.level - b.level).coerceAtLeast(0f).toDouble(), Double::plus)
@@ -78,16 +108,16 @@ fun drainPerHourByDay(samples: List<Sample>, zone: ZoneId): Map<String, Double> 
 }
 
 /** Spans from a charging reading to the next unplugged one; one still open ends at the last reading. */
-fun chargingSpans(samples: List<Sample>): List<Pair<Long, Long>> {
-    val out = ArrayList<Pair<Long, Long>>()
+fun chargingSpans(samples: List<Sample>): List<Span> {
+    val out = ArrayList<Span>()
     var start: Long? = null
     for (s in samples.sortedBy { it.ts }) {
         if (s.charging && start == null) start = s.ts
         if (!s.charging && start != null) {
-            out += start to s.ts
+            out += Span(start, s.ts)
             start = null
         }
     }
-    start?.let { out += it to samples.maxOf { s -> s.ts } }
+    start?.let { out += Span(it, samples.maxOf { s -> s.ts }) }
     return out
 }
