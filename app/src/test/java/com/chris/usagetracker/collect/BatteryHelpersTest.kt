@@ -1,0 +1,46 @@
+package com.chris.usagetracker.collect
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.time.ZoneOffset
+
+class BatteryHelpersTest {
+    private val min = 60_000L
+    private val hour = 60 * min
+    private val utc = ZoneOffset.UTC
+
+    @Test
+    fun dischargePairsSkipChargingAndLongGaps() {
+        val s = listOf(
+            Sample(0, 80f, false), Sample(hour, 78f, false), Sample(2 * hour, 79f, true),
+            Sample(3 * hour, 90f, false), Sample(3 * hour + MAX_GAP_MS + 1, 70f, false),
+        )
+        assertEquals(listOf(0L to hour), dischargePairs(s).map { (a, b) -> a.ts to b.ts })
+    }
+
+    @Test
+    fun drainPerHourCountsTowardsMidpointDay() {
+        val day = 24 * hour
+        val s = listOf(Sample(day - hour, 50f, false), Sample(day + 3 * hour, 42f, false))
+        // 8 points over 4 hours; midpoint is 01:00 on the second day.
+        assertEquals(mapOf("1970-01-02" to 2.0), drainPerHourByDay(s, utc))
+    }
+
+    @Test
+    fun chargingSpansCloseOnUnplugOrLastReading() {
+        val s = listOf(
+            Sample(0, 20f, false), Sample(hour, 30f, true), Sample(2 * hour, 60f, true),
+            Sample(3 * hour, 59f, false), Sample(4 * hour, 50f, true), Sample(5 * hour, 70f, true),
+        )
+        assertEquals(listOf(hour to 3 * hour, 4 * hour to 5 * hour), chargingSpans(s))
+    }
+
+    @Test
+    fun minutesByHourSplitsAtHourBoundaries() {
+        val m = minutesByHour(listOf(Interval("screen", 10 * hour + 50 * min, 12 * hour + 5 * min)), utc)
+        assertEquals(10f, m[10], 1e-4f)
+        assertEquals(60f, m[11], 1e-4f)
+        assertEquals(5f, m[12], 1e-4f)
+        assertEquals(75f, m.sum(), 1e-4f)
+    }
+}

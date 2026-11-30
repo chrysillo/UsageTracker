@@ -1,0 +1,10 @@
+name = "usage-ingest"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "usage"
+database_id = "2446dfe2-21cb-42b5-a4c6-eb68ab06ec9f"
+
+# The upload token is a secret: `npx wrangler secret put INGEST_TOKEN`
