@@ -1,17 +1,35 @@
 package com.chris.usagetracker.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.chris.usagetracker.collect.Consumer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +45,22 @@ enum class Range(val days: Int, val label: String) {
 private val shortDate = DateTimeFormatter.ofPattern("MMM d")
 fun LocalDate.short(): String = if (this == LocalDate.now()) "Today" else format(shortDate)
 
+/** Short day label for chart axes: weekday within a week, else the date. */
+fun LocalDate.axis(range: Range): String = when {
+    this == LocalDate.now() -> "Today"
+    range.days <= 7 -> dayOfWeek.name.take(1) + dayOfWeek.name.substring(1, 3).lowercase()
+    else -> format(shortDate)
+}
+
+/** "Nov 24 – 30" or "Today" for the header. */
+fun rangeLabel(range: Range): String {
+    val d = range.dates()
+    if (d.size == 1) return "Today"
+    val a = d.first()
+    val b = d.last()
+    return if (a.month == b.month) "${a.format(shortDate)} – ${b.dayOfMonth}" else "${a.format(shortDate)} – ${b.format(shortDate)}"
+}
+
 fun formatDuration(ms: Long): String {
     val m = ms / 60_000
     return when {
@@ -35,6 +69,11 @@ fun formatDuration(ms: Long): String {
         else -> "${m / 60}h ${m % 60}m"
     }
 }
+
+fun minutes(m: Float) = formatDuration((m * 60_000).toLong())
+
+/** Percentage change, rounded toward zero, as the app has always shown it; null with no earlier data. */
+fun percentChange(now: Long, before: Long): Int? = if (before > 0) ((now - before) * 100 / before).toInt() else null
 
 fun displayName(c: Consumer, labels: Map<String, String>): String = when (c) {
     Consumer.ScreenOff -> "Screen off / background"
@@ -48,20 +87,169 @@ fun <T> load(vararg keys: Any?, block: () -> T): State<T?> = produceState<T?>(nu
     value = withContext(Dispatchers.IO) { block() }
 }
 
+/** Colour of the app at [rank] in the current ranking: the five series colours, then neutral. */
 @Composable
-fun Section(title: String, subtitle: String = "", content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (subtitle.isNotEmpty()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Column(Modifier.padding(top = 12.dp), content = content)
-        }
-    }
+fun appColor(rank: Int): Color = LocalPalette.current.let { if (rank in 0..4) it.series[rank] else it.ink3 }
+
+// ---- Text ----
+
+@Composable
+fun Cap(text: String, modifier: Modifier = Modifier, color: Color = LocalPalette.current.ink2, upper: Boolean = true) {
+    Text(if (upper) text.uppercase() else text, modifier, style = Type.cap, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+fun Num(text: String, modifier: Modifier = Modifier, color: Color = LocalPalette.current.ink, style: TextStyle = Type.num) {
+    Text(text, modifier, style = style, color = color, maxLines = 1)
 }
 
 @Composable
 fun Empty(text: String) {
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, style = Type.small, color = LocalPalette.current.ink2, modifier = Modifier.padding(vertical = 8.dp))
+}
+
+// ---- Layout ----
+
+/** Screen title with the period on the right. */
+@Composable
+fun Header(title: String, aside: String = "") {
+    Row(Modifier.fillMaxWidth().padding(top = 20.dp), verticalAlignment = Alignment.Bottom) {
+        Text(title, style = Type.title, color = LocalPalette.current.ink, modifier = Modifier.weight(1f))
+        if (aside.isNotEmpty()) Cap(aside, Modifier.padding(bottom = 4.dp))
+    }
+}
+
+/** A numbered section under a strong rule; sections replace cards throughout the app. */
+@Composable
+fun Section(no: Int, title: String, aside: String = "", content: @Composable ColumnScope.() -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().padding(top = 26.dp)) {
+        Box(Modifier.fillMaxWidth().height(2.dp).background(p.ruleStrong))
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("%02d".format(no), style = Type.cap, color = p.ink3)
+            Spacer(Modifier.width(10.dp))
+            Text(title.uppercase(), style = Type.section, color = p.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (aside.isNotEmpty()) Text(aside, style = Type.cap, color = p.ink2, maxLines = 1)
+        }
+        content()
+    }
+}
+
+@Composable
+fun Rule(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(LocalPalette.current.rule))
+}
+
+/** Label on the left, value on the right, hairline below. */
+@Composable
+fun KeyValue(label: String, value: String, valueColor: Color = LocalPalette.current.ink, last: Boolean = false) {
+    val p = LocalPalette.current
+    Column {
+        Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = Type.body, color = p.ink, modifier = Modifier.weight(1f))
+            Num(value, color = valueColor, style = Type.num.copy(fontSize = 12.sp))
+        }
+        if (!last) Rule()
+    }
+}
+
+// ---- Controls ----
+
+/** Square segmented control: an outlined strip, the selected cell filled with ink. */
+@Composable
+fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    Row(modifier.fillMaxWidth().height(44.dp).border(1.5.dp, p.ruleStrong).selectableGroup()) {
+        options.forEachIndexed { i, label ->
+            if (i > 0) Box(Modifier.width(1.5.dp).height(44.dp).background(p.ruleStrong))
+            val on = i == selected
+            Box(
+                Modifier.weight(1f).height(44.dp).background(if (on) p.sel else Color.Transparent)
+                    .selectable(on, role = Role.Tab) { onSelect(i) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, style = Type.small.copy(fontWeight = FontWeight.SemiBold), color = if (on) p.onSel else p.ink)
+            }
+        }
+    }
+}
+
+/** Full-width square button: filled ink, or outlined. */
+@Composable
+fun BlockButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, outlined: Boolean = false, enabled: Boolean = true, fill: Color? = null, onFill: Color? = null) {
+    val p = LocalPalette.current
+    val bg = if (outlined) Color.Transparent else fill ?: p.sel
+    val fg = if (outlined) p.ink else onFill ?: p.onSel
+    Box(
+        modifier.fillMaxWidth().height(48.dp)
+            .then(if (outlined) Modifier.border(1.5.dp, p.ruleStrong) else Modifier.background(if (enabled) bg else p.track))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text.uppercase(), style = Type.section.copy(fontSize = 14.sp), color = if (enabled) fg else p.ink3)
+    }
+}
+
+/** Outlined mono chip, for comparisons such as "−6% vs previous week". */
+@Composable
+fun Chip(text: String, color: Color = LocalPalette.current.ink) {
+    val p = LocalPalette.current
+    Text(text, style = Type.cap, color = color, modifier = Modifier.border(1.dp, p.rule).padding(horizontal = 7.dp, vertical = 3.dp))
+}
+
+@Composable
+fun Swatch(color: Color, size: Int = 9) {
+    Box(Modifier.size(size.dp).background(color))
+}
+
+/** One legend line: swatch, name, value. */
+@Composable
+fun LegendRow(color: Color, name: String, value: String, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Swatch(color)
+            Spacer(Modifier.width(8.dp))
+            Text(name, style = Type.small, color = p.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Num(value, style = Type.num.copy(fontSize = 12.sp))
+        }
+        Rule()
+    }
+}
+
+/** Legend in two columns. */
+@Composable
+fun LegendGrid(items: List<Triple<Color, String, String>>) {
+    Column {
+        items.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                pair.forEach { (c, n, v) -> LegendRow(c, n, v, Modifier.weight(1f)) }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Day labels under a chart; all of them up to a week, else first, middle and last. */
+@Composable
+fun AxisLabels(labels: List<String>, emphasiseLast: Boolean = true) {
+    val p = LocalPalette.current
+    if (labels.isEmpty()) return
+    if (labels.size <= 7) {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            labels.forEachIndexed { i, l ->
+                val last = emphasiseLast && i == labels.lastIndex
+                Text(
+                    l, style = Type.axis.copy(fontWeight = if (last) FontWeight.Bold else FontWeight.Normal),
+                    color = if (last) p.ink else p.ink3, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1,
+                )
+            }
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf(labels.first(), labels[labels.size / 2], labels.last()).forEachIndexed { i, l ->
+                Text(l, style = Type.axis.copy(fontWeight = if (i == 2) FontWeight.Bold else FontWeight.Normal), color = if (i == 2) p.ink else p.ink3)
+            }
+        }
+    }
 }

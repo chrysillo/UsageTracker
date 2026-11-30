@@ -22,6 +22,11 @@ class Prefs(ctx: Context) {
         get() = p.getInt("retention_days", 90)
         set(v) = p.edit().putInt("retention_days", v).apply()
 
+    /** "light" or "dark"; empty until the user picks one in Settings, which means follow the system. */
+    var theme: String
+        get() = p.getString("theme", "") ?: ""
+        set(v) = p.edit().putString("theme", v).apply()
+
     var dataVersion: Int
         get() = p.getInt("data_version", 1)
         set(v) = p.edit().putInt("data_version", v).apply()
