@@ -1,29 +1,48 @@
 package com.chris.usagetracker.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.chris.usagetracker.collect.Consumer
 import com.chris.usagetracker.data.BatterySource
 import com.chris.usagetracker.data.Db
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private class AppRow(val pkg: String, val label: String, val totalMs: Long, val launches: Int, val perDayMin: List<Float>)
 
@@ -40,34 +59,97 @@ private fun loadApps(db: Db, range: Range): Pair<List<LocalDate>, List<AppRow>> 
     return dates to rows
 }
 
+/** Square tile with the app's initial, in the app's series colour. */
+@Composable
+private fun AppMark(label: String, rank: Int, size: Int = 30) {
+    val p = LocalPalette.current
+    val top = rank in 0..4
+    Box(
+        Modifier.size(size.dp).background(if (top) p.series[rank] else p.raised),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label.take(1).uppercase(), style = Type.bodyStrong.copy(fontSize = (size * 0.46f).sp, fontWeight = FontWeight.Bold), color = if (top) p.bg else p.ink2)
+    }
+}
+
+/** Apps listed before "Show all"; the list is a plain column, so very long lists stay opt-in. */
+private const val APPS_SHOWN = 25
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsScreen(db: Db, range: Range, refresh: Int) {
+    val p = LocalPalette.current
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    selected?.let { pkg ->
-        BackHandler { selected = null }
-        AppDetail(db, pkg, range, refresh) { selected = null }
-        return
-    }
+    var showAll by rememberSaveable(range) { mutableStateOf(false) }
     val data by load(range, refresh) { loadApps(db, range) }
-    val (_, rows) = data ?: return
-    Section("Apps", "Ranked by time in the foreground") {
-        if (rows.isEmpty()) Empty("No app usage recorded for this period yet.")
-        rows.forEachIndexed { i, r ->
-            if (i > 0) HorizontalDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable { selected = r.pkg }.padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(r.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                    Text(
-                        "${formatDuration(r.totalMs)} · ${r.launches} opens",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                if (range.days > 1) Sparkline(r.perDayMin, SeriesColors[0])
+    val (_, rows) = data ?: return Loading()
+    Column {
+        if (rows.isEmpty()) {
+            Section(1, "Ranked by time in the foreground") { Empty("No app usage recorded for this period yet.") }
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 22.dp), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Text(formatDuration(rows.sumOf { it.totalMs }), style = Type.display.copy(fontSize = 46.sp, lineHeight = 48.sp), color = p.ink)
+                Cap("foreground · ${rows.size} apps", Modifier.padding(top = 6.dp))
             }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("${rows.sumOf { it.launches }}", style = Type.figure, color = p.ink)
+                Cap("opens", Modifier.padding(top = 6.dp))
+            }
+        }
+        val top = rows.take(5)
+        ShareBar(
+            top.map { it.totalMs.toFloat() } + rows.drop(5).sumOf { it.totalMs }.toFloat(),
+            p.series.take(top.size) + p.other, Modifier.padding(top = 18.dp),
+        )
+
+        Section(1, "Ranked by time in the foreground") {
+            val max = rows.first().totalMs.toFloat()
+            (if (showAll) rows else rows.take(APPS_SHOWN)).forEachIndexed { i, r ->
+                val color = appColor(i)
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { selected = r.pkg }.padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppMark(r.label, i)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(r.label, style = Type.bodyStrong, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Num(formatDuration(r.totalMs))
+                        }
+                        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f).height(3.dp).background(p.track)) {
+                                Box(Modifier.fillMaxWidth(r.totalMs / max).height(3.dp).background(color))
+                            }
+                            Text("${r.launches} opens", style = Type.axis, color = p.ink2, modifier = Modifier.padding(start = 10.dp))
+                        }
+                    }
+                    if (range.days > 1) {
+                        Spacer(Modifier.width(12.dp))
+                        SparkArea(r.perDayMin, color)
+                    }
+                }
+                Rule()
+            }
+            if (!showAll && rows.size > APPS_SHOWN) {
+                BlockButton("Show all ${rows.size} apps", { showAll = true }, Modifier.padding(top = 14.dp), outlined = true)
+            }
+        }
+    }
+
+    selected?.let { pkg ->
+        val rank = rows.indexOfFirst { it.pkg == pkg }
+        ModalBottomSheet(
+            onDismissRequest = { selected = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+            containerColor = p.bg,
+            scrimColor = p.scrim,
+            dragHandle = { Box(Modifier.padding(top = 10.dp).width(40.dp).height(4.dp).background(p.ink3)) },
+        ) {
+            AppDetail(db, pkg, rank, range, refresh) { selected = null }
         }
     }
 }
@@ -77,6 +159,7 @@ private class AppDetailData(
     val dates: List<LocalDate>,
     val fgMin: List<Float>,
     val launches: List<Int>,
+    val lastUsed: Long,
     val estimatePct: Double,
     val estimateShare: Double,
     val systemMah: Double?,
@@ -86,50 +169,105 @@ private fun loadDetail(db: Db, pkg: String, range: Range): AppDetailData {
     val dates = range.dates()
     val from = dates.first()
     val to = dates.last()
-    val rows = db.appUsage(from, to).filter { it.pkg == pkg }.associateBy { it.day }
+    val all = db.appUsage(from, to).filter { it.pkg == pkg }
+    val rows = all.associateBy { it.day }
     val battery = db.appBattery(from, to)
     val app = Consumer.App(pkg)
     val est = battery.filter { it.source == BatterySource.ESTIMATE }
     val mine = est.filter { it.consumer == app }.sumOf { it.amount }
-    val all = est.sumOf { it.amount }
+    val total = est.sumOf { it.amount }
     val sys = battery.filter { it.source == BatterySource.SYSTEM && it.consumer == app }.maxByOrNull { it.day }?.amount
     return AppDetailData(
-        rows.values.firstOrNull()?.label ?: pkg, dates,
+        all.firstOrNull()?.label ?: pkg, dates,
         dates.map { (rows[it]?.fgMs ?: 0L) / 60_000f },
         dates.map { rows[it]?.launches ?: 0 },
-        mine, if (all > 0) mine / all else 0.0, sys,
+        all.maxOfOrNull { it.lastUsed } ?: 0L,
+        mine, if (total > 0) mine / total else 0.0, sys,
     )
 }
 
+private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+private val dayTimeFmt = DateTimeFormatter.ofPattern("MMM d")
+
+private fun lastUsedLabel(ts: Long): String {
+    if (ts <= 0) return "–"
+    val z = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault())
+    return if (z.toLocalDate() == LocalDate.now()) z.format(timeFmt) else z.format(dayTimeFmt)
+}
+
 @Composable
-private fun AppDetail(db: Db, pkg: String, range: Range, refresh: Int, onBack: () -> Unit) {
+private fun AppDetail(db: Db, pkg: String, rank: Int, range: Range, refresh: Int, onClose: () -> Unit) {
     val data by load(pkg, range, refresh) { loadDetail(db, pkg, range) }
-    val d = data ?: return
-    Column {
-        TextButton(onClick = onBack, modifier = Modifier.padding(horizontal = 8.dp)) { Text("← All apps") }
-        Text(d.label, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp))
-        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        val labels = d.dates.map { it.short() }
-        Section("Foreground time ${formatDuration((d.fgMin.sum() * 60_000).toLong())}") {
-            StackedBarChart(d.fgMin.map { listOf(it) }, listOf(SeriesColors[0]), labels, { formatDuration((it * 60_000).toLong()) })
+    val d = data ?: return Loading()
+    val p = LocalPalette.current
+    val color = appColor(rank)
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
+        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppMark(d.label, rank, 48)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(d.label, style = Type.title.copy(fontSize = 30.sp), color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(pkg, style = Type.axis, color = p.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier.size(44.dp).border(1.5.dp, p.ruleStrong).clickable(role = Role.Button, onClick = onClose)
+                    .semantics { contentDescription = "Close" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(14.dp)) {
+                    val w = 2.dp.toPx()
+                    drawLine(p.ink, Offset.Zero, Offset(size.width, size.height), w)
+                    drawLine(p.ink, Offset(size.width, 0f), Offset(0f, size.height), w)
+                }
+            }
         }
-        Section("Opens ${d.launches.sum()}") {
-            LineChart(
-                d.launches.mapIndexed { i, v -> i.toFloat() to v.toFloat() }, 0f,
-                (d.launches.size - 1).coerceAtLeast(1).toFloat(), 0f,
-                (d.launches.maxOrNull() ?: 0).coerceAtLeast(1).toFloat(), SeriesColors[1], labels,
-                { it.toInt().toString() }, dots = true,
-            )
+
+        // Three figures in ruled columns.
+        Box(Modifier.fillMaxWidth().padding(top = 18.dp).height(2.dp).background(p.ruleStrong))
+        Row(Modifier.fillMaxWidth()) {
+            listOf(
+                "Foreground" to minutes(d.fgMin.sum()),
+                "Opens" to "${d.launches.sum()}",
+                "Last used" to lastUsedLabel(d.lastUsed),
+            ).forEachIndexed { i, (k, v) ->
+                if (i > 0) Box(Modifier.width(1.dp).height(64.dp).background(p.rule))
+                Column(Modifier.weight(1f).padding(start = if (i > 0) 12.dp else 0.dp, top = 12.dp, bottom = 12.dp)) {
+                    Cap(k)
+                    Text(v, style = Type.figure.copy(fontSize = 24.sp), color = p.ink, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
         }
-        Section("Battery") {
-            Text("Estimated: %.1f%% of battery, %.0f%% of all drain in this period".format(d.estimatePct, d.estimateShare * 100))
-            Text(
-                d.systemMah?.let { "System figure: %.0f mAh since the last full charge".format(it) }
-                    ?: "System figures aren't available (grant BATTERY_STATS over adb, see Settings).",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
+        Rule()
+
+        val labels = d.dates.map { it.axis(range) }
+        Section(1, "Foreground per day") {
+            ValueLabels(d.fgMin.map { minutes(it) })
+            StackedBars(
+                d.fgMin.mapIndexed { i, v -> if (i == d.fgMin.lastIndex) listOf(0f, v) else listOf(v, 0f) },
+                listOf(color.copy(alpha = 0.32f), color), { minutes(it) }, height = 118.dp,
+                description = "Foreground per day: " + describeDays(labels, d.fgMin, ::minutes),
             )
+            AxisLabels(labels)
+        }
+        Section(2, "Opens per day", "${d.launches.sum()} total") {
+            TrendLine(d.launches.map { it.toFloat() }, p.ink, color, color, area = false, height = 78.dp,
+                description = "Opens per day: " + describeDays(labels, d.launches.map { it.toFloat() }) { "${it.toInt()}" })
+            if (d.launches.size <= 7) ValueLabelsBelow(d.launches.map { "$it" }) else AxisLabels(labels)
+        }
+        Section(3, "Battery") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ShareRing(d.estimateShare.toFloat(), color, "%.0f%%".format(d.estimateShare * 100))
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Cap("of all drain in this period")
+                    KeyValue("Estimated", "%.1f%% of battery".format(d.estimatePct))
+                    KeyValue("System", d.systemMah?.let { "%.0f mAh".format(it) } ?: "not available", last = true)
+                    Text(
+                        if (d.systemMah != null) "since the last full charge" else "Grant BATTERY_STATS over adb, see Settings.",
+                        style = Type.axis, color = p.ink3,
+                    )
+                }
+            }
         }
     }
 }

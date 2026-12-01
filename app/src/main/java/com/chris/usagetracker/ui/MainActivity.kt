@@ -1,31 +1,30 @@
 package com.chris.usagetracker.ui
 
-import android.os.Build
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,23 +33,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chris.usagetracker.R
 import com.chris.usagetracker.collect.BatterySampler
 import com.chris.usagetracker.collect.Permissions
 import com.chris.usagetracker.collect.UsageCollector
 import com.chris.usagetracker.data.Db
+import com.chris.usagetracker.data.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class Tab(val label: String, val icon: Int) {
-    SCREEN("Screen", R.drawable.ic_tab_screen),
-    APPS("Apps", R.drawable.ic_tab_apps),
-    BATTERY("Battery", R.drawable.ic_tab_battery),
-    SETTINGS("Settings", R.drawable.ic_tab_settings),
+private enum class Tab(val label: String, val title: String, val icon: Int) {
+    SCREEN("Screen", "Screen time", R.drawable.ic_tab_screen),
+    APPS("Apps", "Apps", R.drawable.ic_tab_apps),
+    BATTERY("Battery", "Battery", R.drawable.ic_tab_battery),
+    SETTINGS("Settings", "Settings", R.drawable.ic_tab_settings),
 }
 
 class MainActivity : ComponentActivity() {
@@ -59,7 +63,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { AppTheme { Main(resumes) } }
+        setContent {
+            val prefs = remember { Prefs(this) }
+            val system = isSystemInDarkTheme()
+            var dark by remember { mutableStateOf(prefs.theme.ifEmpty { if (system) "dark" else "light" } == "dark") }
+            // Status and navigation bar icons follow the app's theme, not the system's.
+            LaunchedEffect(dark) {
+                val style = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                enableEdgeToEdge(style, style)
+            }
+            AppTheme(dark) {
+                Main(resumes, dark) { dark = it; prefs.theme = if (it) "dark" else "light" }
+            }
+        }
     }
 
     override fun onResume() {
@@ -68,21 +85,36 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Bottom navigation: icon and mono label; the current tab is a solid ink block. */
 @Composable
-private fun AppTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val ctx = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
+private fun NavBar(current: Tab, onSelect: (Tab) -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().background(p.bg)) {
+        Box(Modifier.fillMaxWidth().height(2.dp).background(p.ruleStrong))
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(72.dp).selectableGroup()) {
+            Tab.entries.forEach { t ->
+                val on = t == current
+                Column(
+                    Modifier.weight(1f).fillMaxSize().background(if (on) p.sel else Color.Transparent)
+                        .selectable(on, role = Role.Tab) { onSelect(t) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(painterResource(t.icon), contentDescription = null, tint = if (on) p.onSel else p.ink2)
+                    Text(
+                        t.label.uppercase(), style = Type.axis.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
+                        color = if (on) p.onSel else p.ink2, modifier = Modifier.padding(top = 5.dp),
+                    )
+                }
+            }
+        }
     }
-    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 @Composable
-private fun Main(resumes: Int) {
+private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
     val ctx = LocalContext.current
+    val p = LocalPalette.current
     val db = remember { Db.get(ctx) }
     var tab by rememberSaveable { mutableStateOf(Tab.SCREEN) }
     var range by rememberSaveable { mutableStateOf(Range.WEEK) }
@@ -99,33 +131,25 @@ private fun Main(resumes: Int) {
         refresh++
     }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t, onClick = { tab = t },
-                        icon = { Icon(painterResource(t.icon), contentDescription = null) },
-                        label = { Text(t.label) },
-                    )
+    Column(Modifier.fillMaxSize().background(p.bg)) {
+        // Each tab starts at the top rather than at the previous tab's scroll position.
+        val scroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
+        Column(Modifier.weight(1f).verticalScroll(scroll)) {
+            if (!hasAccess) UsageAccessBanner()
+            Column(Modifier.padding(horizontal = 20.dp).then(if (hasAccess) Modifier.statusBarsPadding() else Modifier)) {
+                Header(tab.title, if (tab != Tab.SETTINGS) rangeLabel(range) else "")
+                if (tab != Tab.SETTINGS) {
+                    Segmented(Range.entries.map { it.label }, range.ordinal, { range = Range.entries[it] }, Modifier.padding(top = 14.dp))
                 }
-            }
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
-            if (!hasAccess) UsageAccessCard()
-            if (tab != Tab.SETTINGS) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Range.entries.forEach { r -> FilterChip(range == r, { range = r }, { Text(r.label) }) }
+                when (tab) {
+                    Tab.SCREEN -> ScreenTimeScreen(db, range, refresh)
+                    Tab.APPS -> AppsScreen(db, range, refresh)
+                    Tab.BATTERY -> BatteryScreen(db, range, refresh)
+                    Tab.SETTINGS -> SettingsScreen(refresh, dark, onTheme)
                 }
+                Spacer(Modifier.height(28.dp))
             }
-            when (tab) {
-                Tab.SCREEN -> ScreenTimeScreen(db, range, refresh)
-                Tab.APPS -> AppsScreen(db, range, refresh)
-                Tab.BATTERY -> BatteryScreen(db, range, refresh)
-                Tab.SETTINGS -> SettingsScreen(refresh)
-            }
-            Spacer(Modifier.height(16.dp))
         }
+        NavBar(tab) { tab = it }
     }
 }

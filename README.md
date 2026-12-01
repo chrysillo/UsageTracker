@@ -64,6 +64,12 @@ Local testing:
 2. Run `npx wrangler dev --var INGEST_TOKEN:test`.
 3. Point the app at the dev URL. On an emulator, that's `http://10.0.2.2:8787` (cleartext HTTP needs a debug network config) or a `wrangler dev --remote` URL.
 
+## Look and feel
+
+- Light and dark themes, picked under **Settings › Theme** (until then the app follows the system).
+- Colours are semantic and keep their meaning in both themes: orange is screen on, green is battery, red is temperature and errors, and each of the period's top five apps keeps one colour on every screen. The palettes are in `ui/Theme.kt`.
+- Fonts: Inter Tight for text and figures, JetBrains Mono for captions and numbers, bundled in `res/font/` under the SIL Open Font License (`docs/fonts/`).
+
 ## Development
 
 - `./gradlew assembleDebug testDebugUnitTest lintDebug`
