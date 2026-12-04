@@ -1,7 +1,6 @@
 package com.chris.usagetracker.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,14 +25,14 @@ private class ScreenData(
     val topTotals: List<Long>,
     val otherTotal: Long,
     val stacks: List<List<Float>>, // minutes per day: top apps then "Other"
-    val hourly: List<Float>, // minutes per hour of the last day
+    val hourly: List<Float>, // average minutes per hour of a recorded day
     val unlocks: List<Int>,
     val prevUnlocks: Int,
 )
 
-private fun loadScreen(db: Db, range: Range): ScreenData {
+private fun loadScreen(db: Db, range: Range, end: LocalDate): ScreenData {
     val zone = ZoneId.systemDefault()
-    val dates = range.dates()
+    val dates = range.dates(end)
     val from = dates.first()
     val to = dates.last()
     val usage = db.appUsage(from, to)
@@ -55,7 +54,8 @@ private fun loadScreen(db: Db, range: Range): ScreenData {
     }
     val screenByDay = sessions.groupBy { it.day }.mapValues { (_, v) -> v.sumOf { it.end - it.start } }
 
-    val hourly = minutesByHour(sessions.filter { it.day == to }, zone)
+    val recorded = screenByDay.count { it.value > 0 }.coerceAtLeast(1)
+    val hourly = minutesByHour(sessions, zone).map { it / recorded }
     return ScreenData(
         dates, dates.map { screenByDay[it] ?: 0L }, prevScreen, top.map { labels[it] ?: it }, top.map { totals.getValue(it) },
         totals.filterKeys { it !in top }.values.sum(), stacks, hourly, dates.map { unlocks[it] ?: 0 }, prevUnlocks,
@@ -63,29 +63,45 @@ private fun loadScreen(db: Db, range: Range): ScreenData {
 }
 
 @Composable
-fun ScreenTimeScreen(db: Db, range: Range, refresh: Int) {
-    val data by load(range, refresh) { loadScreen(db, range) }
+fun ScreenTimeScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter: @Composable () -> Unit) {
+    val data by load(range, end, refresh) { loadScreen(db, range, end) }
+    filter()
     val d = data ?: return Loading()
     val p = LocalPalette.current
     val total = d.screenMsPerDay.sum()
     val period = range.label.lowercase()
     Column {
-        Text(formatDuration(total), style = Type.display, color = p.ink, modifier = Modifier.padding(top = 22.dp))
+        val peak = d.hourly.indices.maxByOrNull { d.hourly[it] }?.takeIf { d.hourly[it] > 0 }
+        Section(1, if (range.days == 1) "By hour, ${end.short().lowercase()}" else "By hour, average day", peak?.let { "peak %02d:00 · %s".format(it, minutes(d.hourly[it])) } ?: "minutes") {
+            if (d.hourly.all { it == 0f }) {
+                Empty("No screen time recorded for this period yet.")
+            } else {
+                StackedBars(d.hourly.map { listOf(it) }, listOf(p.screenOn), { minutes(it) },
+                    description = "Minutes on screen by hour: " + d.hourly.mapIndexed { h, m -> "%02d:00 %s".format(h, minutes(m)) }.joinToString(", "))
+                AxisLabels((0 until 24).map { "%02d:00".format(it) }, emphasiseLast = false)
+            }
+        }
+
+        // Average over days that have data, so a fresh install or a gap doesn't drag it down.
+        val recorded = d.screenMsPerDay.count { it > 0 }
+        val avg = if (recorded > 0) total / recorded else 0L
+        Row(Modifier.padding(top = 22.dp), verticalAlignment = Alignment.Bottom) {
+            Text(formatDuration(if (range.days == 1) total else avg), style = Type.display, color = p.ink)
+            if (range.days > 1) Cap("/ day", Modifier.padding(start = 8.dp, bottom = 10.dp))
+        }
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Average over days that have data, so a fresh install or a gap doesn't drag it down.
-            val recorded = d.screenMsPerDay.count { it > 0 }
             Cap(
                 when {
-                    range.days == 1 -> "Screen on today"
-                    recorded in 1 until range.days -> "Avg ${formatDuration(total / recorded)} / day · $recorded days"
-                    else -> "Avg ${formatDuration(total / range.days)} / day"
+                    range.days == 1 -> if (end == LocalDate.now()) "Screen on today" else "Screen on ${end.short()}"
+                    recorded in 1 until range.days -> "Total ${formatDuration(total)} · $recorded days"
+                    else -> "Total ${formatDuration(total)}"
                 },
                 color = p.ink,
             )
             percentChange(total, d.prevScreenMs)?.let { Chip("${if (it >= 0) "+" else ""}$it% vs previous $period") }
         }
 
-        Section(1, "Top apps per day", "minutes") {
+        Section(2, "Top apps per day", "minutes") {
             if (d.stacks.all { it.sum() == 0f }) {
                 Empty("No app usage recorded for this period yet.")
             } else {
@@ -100,13 +116,6 @@ fun ScreenTimeScreen(db: Db, range: Range, refresh: Int) {
             }
         }
 
-        val peak = d.hourly.indices.maxByOrNull { d.hourly[it] }?.takeIf { d.hourly[it] > 0 }
-        Section(2, "By hour, ${d.dates.last().short().lowercase()}", peak?.let { "peak %02d:00 · %s".format(it, minutes(d.hourly[it])) } ?: "") {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                HourClock(d.hourly, minutes(d.hourly.sum()), "screen on")
-            }
-        }
-
         val unlocks = d.unlocks.sum()
         Section(3, "Unlocks", percentChange(unlocks.toLong(), d.prevUnlocks.toLong())?.let { "${if (it >= 0) "+" else ""}$it% vs previous $period" } ?: "per day") {
             Text("$unlocks", style = Type.figure.copy(fontSize = 40.sp), color = p.ink)
@@ -116,6 +125,7 @@ fun ScreenTimeScreen(db: Db, range: Range, refresh: Int) {
             if (d.unlocks.size <= 7) ValueLabelsBelow(d.unlocks.map { "$it" }) else AxisLabels(d.dates.map { it.axis(range) })
             prevAvg?.let { Cap("- - - previous $period, %.0f a day".format(it), Modifier.padding(top = 8.dp), color = p.ink3) }
         }
+
     }
 }
 

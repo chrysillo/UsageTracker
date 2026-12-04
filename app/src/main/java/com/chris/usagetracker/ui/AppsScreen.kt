@@ -46,8 +46,8 @@ import java.time.format.DateTimeFormatter
 
 private class AppRow(val pkg: String, val label: String, val totalMs: Long, val launches: Int, val perDayMin: List<Float>)
 
-private fun loadApps(db: Db, range: Range): Pair<List<LocalDate>, List<AppRow>> {
-    val dates = range.dates()
+private fun loadApps(db: Db, range: Range, end: LocalDate): Pair<List<LocalDate>, List<AppRow>> {
+    val dates = range.dates(end)
     val usage = db.appUsage(dates.first(), dates.last())
     val rows = usage.groupBy { it.pkg }.map { (pkg, rows) ->
         val byDay = rows.associateBy { it.day }
@@ -77,11 +77,12 @@ private const val APPS_SHOWN = 25
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppsScreen(db: Db, range: Range, refresh: Int) {
+fun AppsScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter: @Composable () -> Unit) {
     val p = LocalPalette.current
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var showAll by rememberSaveable(range) { mutableStateOf(false) }
-    val data by load(range, refresh) { loadApps(db, range) }
+    var showAll by rememberSaveable(range, end) { mutableStateOf(false) }
+    val data by load(range, end, refresh) { loadApps(db, range, end) }
+    filter()
     val (_, rows) = data ?: return Loading()
     Column {
         if (rows.isEmpty()) {
@@ -149,7 +150,7 @@ fun AppsScreen(db: Db, range: Range, refresh: Int) {
             scrimColor = p.scrim,
             dragHandle = { Box(Modifier.padding(top = 10.dp).width(40.dp).height(4.dp).background(p.ink3)) },
         ) {
-            AppDetail(db, pkg, rank, range, refresh) { selected = null }
+            AppDetail(db, pkg, rank, range, end, refresh) { selected = null }
         }
     }
 }
@@ -165,8 +166,8 @@ private class AppDetailData(
     val systemMah: Double?,
 )
 
-private fun loadDetail(db: Db, pkg: String, range: Range): AppDetailData {
-    val dates = range.dates()
+private fun loadDetail(db: Db, pkg: String, range: Range, end: LocalDate): AppDetailData {
+    val dates = range.dates(end)
     val from = dates.first()
     val to = dates.last()
     val all = db.appUsage(from, to).filter { it.pkg == pkg }
@@ -196,8 +197,8 @@ private fun lastUsedLabel(ts: Long): String {
 }
 
 @Composable
-private fun AppDetail(db: Db, pkg: String, rank: Int, range: Range, refresh: Int, onClose: () -> Unit) {
-    val data by load(pkg, range, refresh) { loadDetail(db, pkg, range) }
+private fun AppDetail(db: Db, pkg: String, rank: Int, range: Range, end: LocalDate, refresh: Int, onClose: () -> Unit) {
+    val data by load(pkg, range, end, refresh) { loadDetail(db, pkg, range, end) }
     val d = data ?: return Loading()
     val p = LocalPalette.current
     val color = appColor(rank)

@@ -61,4 +61,23 @@ class BatteryHelpersTest {
         assertEquals("system" to "mah", BatterySource.SYSTEM.key to BatterySource.SYSTEM.unit)
         for (s in BatterySource.entries) assertEquals(s, BatterySource.of(s.key))
     }
+
+    @Test
+    fun screenOffDrainCountsOnlyTheScreenOffShare() {
+        val s = listOf(Sample(0, 80f, false), Sample(2 * hour, 70f, false))
+        // One hour on, one off: off share is 0.25 / 1.25 of the 10-point drop.
+        val d = screenOffDrain(s, listOf(Span(0, hour)))
+        assertEquals(hour, d.ms)
+        assertEquals(2.0, d.points, 1e-9)
+        assertEquals(2.0, d.perHour, 1e-9)
+    }
+
+    @Test
+    fun screenOffDrainCountsAnIdleStretchInFull() {
+        val s = listOf(Sample(0, 80f, false), Sample(8 * hour, 60f, false))
+        // Five minutes on in eight hours: the whole 20-point drop is idle drain.
+        val d = screenOffDrain(s, listOf(Span(0, 5 * 60_000L)))
+        assertEquals(20.0, d.points, 1e-9)
+        assertEquals(20.0 / (8 * hour - 5 * 60_000L) * 3_600_000.0, d.perHour, 1e-9)
+    }
 }

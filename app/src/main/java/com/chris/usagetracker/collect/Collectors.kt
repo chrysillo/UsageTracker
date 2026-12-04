@@ -87,6 +87,40 @@ object SystemBatteryStats {
     }
 }
 
+/** One app holding the phone awake: total partial wakelock time since the last full charge. */
+data class Wakelock(val pkg: String, val ms: Long)
+
+/**
+ * Partial wakelock time per app from the system's battery stats (needs BATTERY_STATS, like
+ * [SystemBatteryStats]). A wakelock stops the phone sleeping while locked, which drains it even
+ * though the app itself is charged little power. Best effort: null on any failure.
+ */
+object WakelockStats {
+    fun read(ctx: Context): List<Wakelock>? = try {
+        if (!Permissions.hasBatteryStats(ctx)) null else {
+            val mgr = ctx.getSystemService("batterystats") ?: error("no service")
+            val stats = mgr.javaClass.getMethod("getBatteryUsageStats").invoke(mgr)!!
+            val consumers = stats.javaClass.getMethod("getUidBatteryConsumers").invoke(stats) as List<*>
+            val bc = Class.forName("android.os.BatteryConsumer")
+            val component = bc.getField("POWER_COMPONENT_WAKELOCK").getInt(null)
+            val duration = bc.getMethod("getUsageDurationMillis", Int::class.javaPrimitiveType)
+            val pm = ctx.packageManager
+            val out = HashMap<String, Long>()
+            for (c in consumers) {
+                c ?: continue
+                val uid = c.javaClass.getMethod("getUid").invoke(c) as Int
+                val ms = duration.invoke(c, component) as Long
+                if (ms <= 0) continue
+                val pkg = pm.getPackagesForUid(uid)?.minOrNull() ?: "uid:$uid"
+                out.merge(pkg, ms, Long::plus)
+            }
+            out.map { (k, v) -> Wakelock(k, v) }.sortedByDescending { it.ms }
+        }
+    } catch (t: Throwable) {
+        null
+    }
+}
+
 /** App rows with less foreground time than this in a day are accidental and not kept. */
 const val MIN_APP_MS = 5_000L
 

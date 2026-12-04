@@ -40,8 +40,12 @@ data class DayConsumer(val day: LocalDate, val consumer: Consumer)
 /** How much a minute with the screen off drains compared with a minute with it on. */
 const val SCREEN_OFF_WEIGHT = 0.25
 
-/** Gaps longer than this between samples (phone off, sampling skipped) are not attributed. */
-const val MAX_GAP_MS = 6 * 60 * 60 * 1000L
+/**
+ * Gaps longer than this between samples are not attributed. Background sampling is often held
+ * back for hours (overnight in particular), so this is generous: a long gap still says how much
+ * was lost while the phone sat locked.
+ */
+const val MAX_GAP_MS = 24 * 60 * 60 * 1000L
 
 /**
  * Estimates battery use per consumer per day, in percentage points of battery.
@@ -84,6 +88,35 @@ fun attributeBattery(
         }
     }
     return out
+}
+
+/** Battery drained while the screen was off: percentage points and the screen-off time they cover. */
+data class OffDrain(val points: Double, val ms: Long) {
+    val perHour get() = if (ms > 0) points / (ms / 3_600_000.0) else 0.0
+}
+
+/** Readings at least this much screen-off are idle stretches: the whole drop is idle drain. */
+const val IDLE_SHARE = 0.9
+
+/**
+ * Screen-off drain while unplugged, split the same way as [attributeBattery], except that a
+ * stretch the screen was almost entirely off for (overnight, say) counts in full: weighting it
+ * would hide a phone that drains fast while locked.
+ */
+fun screenOffDrain(samples: List<Sample>, screenOn: List<TimeRange>): OffDrain {
+    var points = 0.0
+    var ms = 0L
+    for ((a, b) in dischargePairs(samples)) {
+        val length = b.ts - a.ts
+        val on = screenOn.sumOf { overlap(a.ts, b.ts, it) }.coerceAtMost(length)
+        val off = length - on
+        if (off <= 0) continue
+        ms += off
+        val drop = (a.level - b.level).toDouble()
+        if (drop <= 0) continue
+        points += if (off >= IDLE_SHARE * length) drop else drop * SCREEN_OFF_WEIGHT * off / (on + SCREEN_OFF_WEIGHT * off)
+    }
+    return OffDrain(points, ms)
 }
 
 /** Consecutive readings taken while unplugged and close enough together to compare. */

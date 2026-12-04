@@ -48,12 +48,13 @@ import com.chris.usagetracker.collect.UsageCollector
 import com.chris.usagetracker.data.Db
 import com.chris.usagetracker.data.Prefs
 import kotlinx.coroutines.Dispatchers
+import java.time.LocalDate
 import kotlinx.coroutines.withContext
 
 private enum class Tab(val label: String, val title: String, val icon: Int) {
+    BATTERY("Battery", "Battery", R.drawable.ic_tab_battery),
     SCREEN("Screen", "Screen time", R.drawable.ic_tab_screen),
     APPS("Apps", "Apps", R.drawable.ic_tab_apps),
-    BATTERY("Battery", "Battery", R.drawable.ic_tab_battery),
     SETTINGS("Settings", "Settings", R.drawable.ic_tab_settings),
 }
 
@@ -116,8 +117,11 @@ private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val p = LocalPalette.current
     val db = remember { Db.get(ctx) }
-    var tab by rememberSaveable { mutableStateOf(Tab.SCREEN) }
+    var tab by rememberSaveable { mutableStateOf(Tab.BATTERY) }
     var range by rememberSaveable { mutableStateOf(Range.WEEK) }
+    // The last day shown; earlier than today only after picking a day from a chart or alert.
+    var end by rememberSaveable { mutableStateOf(LocalDate.now()) }
+    val today = LocalDate.now()
     var refresh by remember { mutableIntStateOf(0) }
     var hasAccess by remember { mutableStateOf(true) }
 
@@ -133,18 +137,31 @@ private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
 
     Column(Modifier.fillMaxSize().background(p.bg)) {
         // Each tab starts at the top rather than at the previous tab's scroll position.
-        val scroll = rememberSaveable(tab, saver = ScrollState.Saver) { ScrollState(0) }
+        val scroll = rememberSaveable(tab, range, end, saver = ScrollState.Saver) { ScrollState(0) }
         Column(Modifier.weight(1f).verticalScroll(scroll)) {
             if (!hasAccess) UsageAccessBanner()
             Column(Modifier.padding(horizontal = 20.dp).then(if (hasAccess) Modifier.statusBarsPadding() else Modifier)) {
-                Header(tab.title, if (tab != Tab.SETTINGS) rangeLabel(range) else "")
-                if (tab != Tab.SETTINGS) {
-                    Segmented(Range.entries.map { it.label }, range.ordinal, { range = Range.entries[it] }, Modifier.padding(top = 14.dp))
+                val pastDay = range == Range.DAY && end != today
+                Header(tab.title)
+                // The range picker sits right above what it controls; each screen places it after
+                // anything that doesn't depend on the range.
+                val filter: @Composable () -> Unit = {
+                    Row(Modifier.fillMaxWidth().padding(top = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).height(2.dp).background(p.ruleStrong))
+                        Cap(if (pastDay) end.short() else rangeLabel(range), Modifier.padding(start = 10.dp))
+                    }
+                    Segmented(Range.entries.map { it.label }, range.ordinal, { range = Range.entries[it]; end = today }, Modifier.padding(top = 12.dp))
+                    if (pastDay) {
+                        Text(
+                            "← Back to today", style = Type.small.copy(fontWeight = FontWeight.SemiBold), color = p.ink,
+                            modifier = Modifier.padding(top = 12.dp).selectable(false, role = Role.Button) { end = today },
+                        )
+                    }
                 }
                 when (tab) {
-                    Tab.SCREEN -> ScreenTimeScreen(db, range, refresh)
-                    Tab.APPS -> AppsScreen(db, range, refresh)
-                    Tab.BATTERY -> BatteryScreen(db, range, refresh)
+                    Tab.SCREEN -> ScreenTimeScreen(db, range, end, refresh, filter)
+                    Tab.APPS -> AppsScreen(db, range, end, refresh, filter)
+                    Tab.BATTERY -> BatteryScreen(db, range, end, refresh, filter) { range = Range.DAY; end = it }
                     Tab.SETTINGS -> SettingsScreen(refresh, dark, onTheme)
                 }
                 Spacer(Modifier.height(28.dp))
