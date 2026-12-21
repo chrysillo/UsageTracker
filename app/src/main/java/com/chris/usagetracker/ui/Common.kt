@@ -37,29 +37,97 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-enum class Range(val days: Int, val label: String) {
-    DAY(1, "Day"), WEEK(7, "Week"), MONTH(30, "Month"), QUARTER(90, "90 days");
+/** A calendar period: the day, Monday-to-Sunday week, month or year holding an anchor day, or all recorded days. */
+enum class Range(val label: String) {
+    DAY("Day"), WEEK("Week"), MONTH("Month"), YEAR("Year"), ALL("All");
 
-    fun dates(today: LocalDate = LocalDate.now()): List<LocalDate> = (days - 1 downTo 0).map { today.minusDays(it.toLong()) }
+    /** First day of the period holding [anchor]; [first] is the earliest recorded day, used for [ALL]. */
+    fun start(anchor: LocalDate, first: LocalDate? = null): LocalDate = when (this) {
+        DAY -> anchor
+        WEEK -> anchor.minusDays(anchor.dayOfWeek.value - 1L)
+        MONTH -> anchor.withDayOfMonth(1)
+        YEAR -> anchor.withDayOfYear(1)
+        ALL -> minOf(first ?: LocalDate.now(), LocalDate.now())
+    }
+
+    /** Last day of the period holding [anchor], ignoring today. */
+    fun fullEnd(anchor: LocalDate): LocalDate = when (this) {
+        DAY -> anchor
+        WEEK -> start(anchor).plusDays(6)
+        MONTH -> anchor.withDayOfMonth(anchor.lengthOfMonth())
+        YEAR -> anchor.withDayOfYear(anchor.lengthOfYear())
+        ALL -> LocalDate.now()
+    }
+
+    /** Days of the period holding [anchor], up to today. */
+    fun dates(anchor: LocalDate = LocalDate.now(), first: LocalDate? = null): List<LocalDate> {
+        val from = start(anchor, first)
+        val to = minOf(fullEnd(anchor), LocalDate.now())
+        return generateSequence(from) { it.plusDays(1) }.takeWhile { it <= to }.toList()
+    }
+
+    /** A day in the period [n] steps from the one holding [anchor]. */
+    fun shift(anchor: LocalDate, n: Long): LocalDate = when (this) {
+        DAY -> anchor.plusDays(n)
+        WEEK -> anchor.plusWeeks(n)
+        MONTH -> anchor.plusMonths(n)
+        YEAR -> anchor.plusYears(n)
+        ALL -> anchor
+    }
+
+    /** Whether [anchor] lies in the current period. */
+    fun isCurrent(anchor: LocalDate): Boolean = this == ALL || start(anchor) == start(LocalDate.now())
+
+    /**
+     * The same stretch of the previous period, as many days as [days] covers so a period in progress
+     * is compared fairly; null for [ALL].
+     */
+    fun previous(days: List<LocalDate>): Pair<LocalDate, LocalDate>? {
+        if (this == ALL || days.isEmpty()) return null
+        val prevAnchor = shift(days.first(), -1)
+        val from = start(prevAnchor)
+        return from to minOf(from.plusDays(days.size - 1L), fullEnd(prevAnchor))
+    }
+
+    /** "week", "month" and so on, for "vs previous week". */
+    val noun: String get() = if (this == DAY) "day" else label.lowercase()
 }
 
 private val shortDate = DateTimeFormatter.ofPattern("MMM d")
-fun LocalDate.short(): String = if (this == LocalDate.now()) "Today" else format(shortDate)
-
-/** Short day label for chart axes: weekday within a week, else the date. */
-fun LocalDate.axis(range: Range): String = when {
-    this == LocalDate.now() -> "Today"
-    range.days <= 7 -> dayOfWeek.name.take(1) + dayOfWeek.name.substring(1, 3).lowercase()
+private val dayDate = DateTimeFormatter.ofPattern("EEE, MMM d")
+private val monthYear = DateTimeFormatter.ofPattern("MMMM yyyy")
+private val monthOnly = DateTimeFormatter.ofPattern("MMMM")
+fun LocalDate.short(): String = when (this) {
+    LocalDate.now() -> "Today"
+    LocalDate.now().minusDays(1) -> "Yesterday"
     else -> format(shortDate)
 }
 
-/** "Nov 24 – 30" or "Today" for the header. */
-fun rangeLabel(range: Range): String {
-    val d = range.dates()
-    if (d.size == 1) return "Today"
-    val a = d.first()
-    val b = d.last()
-    return if (a.month == b.month) "${a.format(shortDate)} – ${b.dayOfMonth}" else "${a.format(shortDate)} – ${b.format(shortDate)}"
+/** Short day label for chart axes: weekday within a week, else the date. */
+fun LocalDate.axis(count: Int): String = when {
+    this == LocalDate.now() -> "Today"
+    count <= 7 -> dayOfWeek.name.take(1) + dayOfWeek.name.substring(1, 3).lowercase()
+    else -> format(shortDate)
+}
+
+/** Name of the period holding [anchor]: "Yesterday", "Last week", "November", "2025", "Since Oct 3". */
+fun periodLabel(range: Range, anchor: LocalDate, first: LocalDate?): String {
+    val today = LocalDate.now()
+    return when (range) {
+        Range.DAY -> if (anchor >= today.minusDays(1)) anchor.short() else anchor.format(dayDate)
+        Range.WEEK -> when (range.start(anchor)) {
+            range.start(today) -> "This week"
+            range.start(today.minusWeeks(1)) -> "Last week"
+            else -> {
+                val a = range.start(anchor)
+                val b = range.fullEnd(anchor)
+                if (a.month == b.month) "${a.format(shortDate)} – ${b.dayOfMonth}" else "${a.format(shortDate)} – ${b.format(shortDate)}"
+            }
+        }
+        Range.MONTH -> if (anchor.year == today.year) anchor.format(monthOnly) else anchor.format(monthYear)
+        Range.YEAR -> "${anchor.year}"
+        Range.ALL -> first?.let { "Since ${it.format(if (it.year == today.year) shortDate else DateTimeFormatter.ofPattern("MMM d, yyyy"))}" } ?: "All time"
+    }
 }
 
 fun formatDuration(ms: Long): String {

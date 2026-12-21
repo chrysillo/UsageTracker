@@ -7,6 +7,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +42,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chris.usagetracker.R
@@ -119,7 +126,7 @@ private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
     val db = remember { Db.get(ctx) }
     var tab by rememberSaveable { mutableStateOf(Tab.BATTERY) }
     var range by rememberSaveable { mutableStateOf(Range.WEEK) }
-    // The last day shown; earlier than today only after picking a day from a chart or alert.
+    // A day in the period shown; stepping back and forth moves it a whole period at a time.
     var end by rememberSaveable { mutableStateOf(LocalDate.now()) }
     val today = LocalDate.now()
     var refresh by remember { mutableIntStateOf(0) }
@@ -141,21 +148,30 @@ private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(scroll)) {
             if (!hasAccess) UsageAccessBanner()
             Column(Modifier.padding(horizontal = 20.dp).then(if (hasAccess) Modifier.statusBarsPadding() else Modifier)) {
-                val pastDay = range == Range.DAY && end != today
+                val first by load(refresh) { db.firstDay() }
                 Header(tab.title)
                 // The range picker sits right above what it controls; each screen places it after
                 // anything that doesn't depend on the range.
                 val filter: @Composable () -> Unit = {
                     Row(Modifier.fillMaxWidth().padding(top = 26.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).height(2.dp).background(p.ruleStrong))
-                        Cap(if (pastDay) end.short() else rangeLabel(range), Modifier.padding(start = 10.dp))
                     }
                     Segmented(Range.entries.map { it.label }, range.ordinal, { range = Range.entries[it]; end = today }, Modifier.padding(top = 12.dp))
-                    if (pastDay) {
-                        Text(
-                            "← Back to today", style = Type.small.copy(fontWeight = FontWeight.SemiBold), color = p.ink,
-                            modifier = Modifier.padding(top = 12.dp).selectable(false, role = Role.Button) { end = today },
-                        )
+                    if (range != Range.ALL) {
+                        // Nothing to step back to before the first recorded day.
+                        val canBack = first?.let { range.start(end) > it } ?: false
+                        val canNext = !range.isCurrent(end)
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            StepArrow("‹", "Previous ${range.noun}", canBack) { end = range.shift(end, -1) }
+                            Text(
+                                periodLabel(range, end, first), style = Type.small.copy(fontWeight = FontWeight.SemiBold), color = p.ink,
+                                textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
+                                    .then(if (canNext) Modifier.selectable(false, role = Role.Button) { end = today } else Modifier),
+                            )
+                            StepArrow("›", "Next ${range.noun}", canNext) { end = minOf(range.shift(end, 1), today) }
+                        }
+                    } else {
+                        Cap(periodLabel(range, end, first), Modifier.padding(top = 12.dp))
                     }
                 }
                 when (tab) {
@@ -168,5 +184,19 @@ private fun Main(resumes: Int, dark: Boolean, onTheme: (Boolean) -> Unit) {
             }
         }
         NavBar(tab) { tab = it }
+    }
+}
+
+/** Square arrow button for stepping between periods; faint and inert when there's nowhere to go. */
+@Composable
+private fun StepArrow(glyph: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier.size(44.dp).border(1.5.dp, if (enabled) p.ruleStrong else p.rule)
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, style = Type.section.copy(fontSize = 20.sp), color = if (enabled) p.ink else p.ink3)
     }
 }

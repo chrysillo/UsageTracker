@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chris.usagetracker.collect.Consumer
+import com.chris.usagetracker.collect.MAX_GAP_MS
 import com.chris.usagetracker.collect.OffDrain
 import com.chris.usagetracker.collect.Permissions
 import com.chris.usagetracker.collect.TimeRange
@@ -32,6 +33,7 @@ import com.chris.usagetracker.collect.Wakelock
 import com.chris.usagetracker.collect.WakelockStats
 import com.chris.usagetracker.collect.chargingSpans
 import com.chris.usagetracker.collect.drainPerHourByDay
+import com.chris.usagetracker.collect.midpointDay
 import com.chris.usagetracker.collect.screenOffDrain
 import com.chris.usagetracker.collect.startOfDay
 import com.chris.usagetracker.collect.toSample
@@ -89,16 +91,21 @@ private const val WAKELOCK_MIN_MS = 30 * 60_000L
 private fun loadBattery(db: Db, range: Range, end: LocalDate, ctx: Context): BatteryData {
     val pm = ctx.packageManager
     val zone = ZoneId.systemDefault()
-    val dates = range.dates(end)
+    val dates = range.dates(end, db.firstDay())
     val from = startOfDay(dates.first(), zone)
-    val to = minOf(System.currentTimeMillis(), startOfDay(end.plusDays(1), zone))
+    val to = minOf(System.currentTimeMillis(), startOfDay(dates.last().plusDays(1), zone))
     val samples = db.samples(from, to)
     val fromDay = dates.first()
     val toDay = dates.last()
 
     val readings = samples.map { it.toSample() }
     val charging = chargingSpans(readings)
-    val drain = drainPerHourByDay(readings, zone)
+    // Pairs of readings that cross midnight count towards one of the days, so look past both ends.
+    val around = db.samples(from - MAX_GAP_MS, to + MAX_GAP_MS).map { it.toSample() }
+    val drain = drainPerHourByDay(around, zone)
+    val offDrain = screenOffDrain(around, db.sessions(fromDay.minusDays(1), toDay.plusDays(1))) { a, b ->
+        midpointDay(a, b, zone) in fromDay..toDay
+    }
     val drainPerHour = dates.map { (drain[it] ?: 0.0).toFloat() }
     val screenOn = db.sessions(fromDay, toDay)
 
@@ -138,7 +145,7 @@ private fun loadBattery(db: Db, range: Range, end: LocalDate, ctx: Context): Bat
 
     return BatteryData(
         dates, from, to, samples, charging, screenOn, drainPerHour, estimate, system,
-        lastCharge, screenOffDrain(readings, screenOn),
+        lastCharge, offDrain,
         WakelockStats.read(ctx)?.filter { it.ms >= WAKELOCK_MIN_MS }?.map { name(Consumer.App(it.pkg)) to it },
         Permissions.hasBatteryStats(ctx) && systemRows.isEmpty(),
     )
@@ -156,7 +163,7 @@ fun BatteryScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter: @C
     val zone = ZoneId.systemDefault()
     val xLabels = if (range == Range.DAY) {
         listOf(d.from, (d.from + d.to) / 2, d.to).map { Instant.ofEpochMilli(it).atZone(zone).format(hourFmt) }
-    } else d.dates.map { it.axis(range) }
+    } else d.dates.map { it.axis(d.dates.size) }
     fun x(t: Long) = (t - d.from).toFloat()
     val xMax = x(d.to)
     val current = d.samples.lastOrNull()

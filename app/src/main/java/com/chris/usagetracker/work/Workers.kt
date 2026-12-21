@@ -18,7 +18,10 @@ import com.chris.usagetracker.data.Prefs
 import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
-/** Every 30 minutes: one battery reading, plus a usage rebuild every few hours. No network. */
+/**
+ * Every 30 minutes, or later in Doze: a battery reading on top of those from [SampleReceiver], plus
+ * a usage rebuild every few hours. No network.
+ */
 class SampleWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
@@ -59,6 +62,7 @@ object Scheduler {
     private const val UPLOAD_NOW = "upload-now"
 
     fun ensure(ctx: Context) {
+        SampleReceiver.schedule(ctx)
         val wm = WorkManager.getInstance(ctx)
         wm.enqueueUniquePeriodicWork(
             SAMPLE, ExistingPeriodicWorkPolicy.KEEP,

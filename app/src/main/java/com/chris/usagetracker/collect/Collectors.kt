@@ -44,13 +44,15 @@ object BatterySampler {
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         if (level < 0 || scale <= 0) return null
         val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plug = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
         val bm = ctx.getSystemService(BatteryManager::class.java)
         fun prop(id: Int) = bm.getLongProperty(id).takeIf { it != Long.MIN_VALUE && it != 0L }
         return BatterySample(
             ts = now,
             level = level * 100f / scale,
-            charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL,
-            plug = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+            // Plugged in but held at a charge limit reports "not charging": still not on battery.
+            charging = plug != 0 || status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL,
+            plug = plug,
             tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f,
             voltageMv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
             currentUa = prop(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW),
@@ -125,7 +127,7 @@ object WakelockStats {
 const val MIN_APP_MS = 5_000L
 
 /** Bump when the rules for what gets recorded change; forces a rebuild and full re-upload. */
-const val DATA_VERSION = 2
+const val DATA_VERSION = 3
 
 private data class DayApp(val day: LocalDate, val pkg: String)
 
@@ -159,7 +161,10 @@ class UsageCollector(private val ctx: Context) {
         val fromDate = Instant.ofEpochMilli(minOf(last, now)).atZone(zone).toLocalDate()
         val from = startOfDay(fromDate, zone)
 
-        val raw = buildTimeline(readEvents(from - 2 * 3600 * 1000, now), from, now)
+        // Readings can be up to MAX_GAP_MS apart, so a drop counted on the first day may have begun
+        // the day before: the timeline reaches back that far, and only whole days are stored.
+        val lead = from - MAX_GAP_MS
+        val raw = buildTimeline(readEvents(lead - 2 * 3600 * 1000, now), lead, now)
         // Only apps a person opens count; time on the home screen or in system UI
         // becomes "screen on (system / other)" in the battery estimate.
         val tl = raw.copy(
@@ -170,18 +175,19 @@ class UsageCollector(private val ctx: Context) {
         val usage = HashMap<DayApp, UsageTotals>()
         for (app in tl.foreground) {
             for ((day, piece) in splitByDay(app, zone)) {
+                if (day < fromDate) continue
                 val t = usage.getOrPut(DayApp(day, app.pkg)) { UsageTotals() }
                 t.fgMs += piece.length
                 t.lastUsed = maxOf(t.lastUsed, piece.end)
             }
         }
-        tl.launches.forEach { l -> usage.getOrPut(DayApp(dayOf(l.ts, zone), l.pkg)) { UsageTotals() }.launches++ }
+        tl.launches.filter { it.ts >= from }.forEach { l -> usage.getOrPut(DayApp(dayOf(l.ts, zone), l.pkg)) { UsageTotals() }.launches++ }
         val usageRows = usage.filterValues { it.fgMs >= MIN_APP_MS }
             .map { (k, t) -> AppUsage(k.day, k.pkg, label(k.pkg), t.fgMs, t.launches, t.lastUsed) }
-        val sessions = tl.screenOn.flatMap { splitByDay(it, zone) }.map { (d, i) -> ScreenSession(d, i.start, i.end) }
-        val unlocks = tl.unlocks.groupingBy { dayOf(it, zone) }.eachCount().map { (d, n) -> Unlocks(d, n) }
+        val sessions = tl.screenOn.flatMap { splitByDay(it, zone) }.filter { (d, _) -> d >= fromDate }.map { (d, i) -> ScreenSession(d, i.start, i.end) }
+        val unlocks = tl.unlocks.filter { it >= from }.groupingBy { dayOf(it, zone) }.eachCount().map { (d, n) -> Unlocks(d, n) }
 
-        val samples = db.samples(from - 3600 * 1000, now).map { it.toSample() }
+        val samples = db.samples(lead, now).map { it.toSample() }
         val estimates = attributeBattery(samples, tl.foreground, tl.screenOn, zone)
             .filterKeys { it.day >= fromDate }
             .map { (k, v) -> AppBattery(k.day, k.consumer, BatterySource.ESTIMATE, v) }

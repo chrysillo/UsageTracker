@@ -5,7 +5,8 @@ An Android app that records screen time, app usage, unlocks and battery behaviou
 ## How it stays light on battery
 
 - **No background service and no live tracking.** Android already keeps a history of app and screen events. The app reads that history after the fact through `UsageStatsManager`.
-- **One small recurring job.** About every 30 minutes, WorkManager takes one battery reading from the state the system already holds. Every 3 hours that job also rebuilds the usage tables. The job uses no network.
+- **One battery reading every 30 minutes or so.** An alarm that can fire in Doze reads the state the system already holds. It wakes the phone for a moment each time.
+- **One small recurring job.** WorkManager also takes a reading about every 30 minutes, later in Doze. Every 3 hours that job also rebuilds the usage tables. The job uses no network.
 - **Uploads only while charging and online.** One gzipped POST is sent at most every 6 hours. "Sync now" in Settings uploads immediately without waiting for a charger.
 
 ## What it records

@@ -47,7 +47,7 @@ import java.time.format.DateTimeFormatter
 private class AppRow(val pkg: String, val label: String, val totalMs: Long, val launches: Int, val perDayMin: List<Float>)
 
 private fun loadApps(db: Db, range: Range, end: LocalDate): Pair<List<LocalDate>, List<AppRow>> {
-    val dates = range.dates(end)
+    val dates = range.dates(end, db.firstDay())
     val usage = db.appUsage(dates.first(), dates.last())
     val rows = usage.groupBy { it.pkg }.map { (pkg, rows) ->
         val byDay = rows.associateBy { it.day }
@@ -127,7 +127,7 @@ fun AppsScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter: @Comp
                             Text("${r.launches} opens", style = Type.axis, color = p.ink2, modifier = Modifier.padding(start = 10.dp))
                         }
                     }
-                    if (range.days > 1) {
+                    if (range != Range.DAY) {
                         Spacer(Modifier.width(12.dp))
                         SparkArea(r.perDayMin, color)
                     }
@@ -167,7 +167,7 @@ private class AppDetailData(
 )
 
 private fun loadDetail(db: Db, pkg: String, range: Range, end: LocalDate): AppDetailData {
-    val dates = range.dates(end)
+    val dates = range.dates(end, db.firstDay())
     val from = dates.first()
     val to = dates.last()
     val all = db.appUsage(from, to).filter { it.pkg == pkg }
@@ -240,7 +240,7 @@ private fun AppDetail(db: Db, pkg: String, rank: Int, range: Range, end: LocalDa
         }
         Rule()
 
-        val labels = d.dates.map { it.axis(range) }
+        val labels = d.dates.map { it.axis(d.dates.size) }
         Section(1, "Foreground per day") {
             ValueLabels(d.fgMin.map { minutes(it) })
             StackedBars(

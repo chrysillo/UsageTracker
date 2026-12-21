@@ -101,12 +101,17 @@ const val IDLE_SHARE = 0.9
 /**
  * Screen-off drain while unplugged, split the same way as [attributeBattery], except that a
  * stretch the screen was almost entirely off for (overnight, say) counts in full: weighting it
- * would hide a phone that drains fast while locked.
+ * would hide a phone that drains fast while locked. Only pairs of readings that pass [include] count.
  */
-fun screenOffDrain(samples: List<Sample>, screenOn: List<TimeRange>): OffDrain {
+fun screenOffDrain(
+    samples: List<Sample>,
+    screenOn: List<TimeRange>,
+    include: (Sample, Sample) -> Boolean = { _, _ -> true },
+): OffDrain {
     var points = 0.0
     var ms = 0L
     for ((a, b) in dischargePairs(samples)) {
+        if (!include(a, b)) continue
         val length = b.ts - a.ts
         val on = screenOn.sumOf { overlap(a.ts, b.ts, it) }.coerceAtMost(length)
         val off = length - on
@@ -119,10 +124,15 @@ fun screenOffDrain(samples: List<Sample>, screenOn: List<TimeRange>): OffDrain {
     return OffDrain(points, ms)
 }
 
-/** Consecutive readings taken while unplugged and close enough together to compare. */
+/**
+ * Consecutive readings that show a discharge and are close enough together to compare. When only
+ * one of them was on the charger, a lower level still means the phone ran on battery in between;
+ * the time on the charger is unknown, so the rate comes out low rather than the drop being lost.
+ */
 fun dischargePairs(samples: List<Sample>): List<Pair<Sample, Sample>> =
     samples.sortedBy { it.ts }.zipWithNext().filter { (a, b) ->
-        !a.charging && !b.charging && b.ts - a.ts in 1..MAX_GAP_MS
+        val discharged = if (a.charging || b.charging) a.charging != b.charging && b.level < a.level else true
+        discharged && b.ts - a.ts in 1..MAX_GAP_MS
     }
 
 /** A pair of readings counts towards the day of its midpoint. */

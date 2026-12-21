@@ -21,6 +21,22 @@ class BatteryHelpersTest {
     }
 
     @Test
+    fun dischargePairsKeepADropWithOneReadingOnTheCharger() {
+        val s = listOf(
+            Sample(0, 80f, true), Sample(hour, 79f, true), Sample(2 * hour, 60f, false),
+            Sample(3 * hour, 50f, true), Sample(4 * hour, 70f, false), Sample(5 * hour, 75f, true),
+        )
+        assertEquals(listOf(hour to 2 * hour, 2 * hour to 3 * hour), dischargePairs(s).map { (a, b) -> a.ts to b.ts })
+    }
+
+    @Test
+    fun screenOffDrainCountsOnlyIncludedPairs() {
+        val s = listOf(Sample(0, 80f, false), Sample(hour, 78f, false), Sample(2 * hour, 73f, false))
+        val d = screenOffDrain(s, emptyList()) { a, _ -> a.ts >= hour }
+        assertEquals(OffDrain(5.0, hour), d)
+    }
+
+    @Test
     fun drainPerHourCountsTowardsMidpointDay() {
         val day = 24 * hour
         val s = listOf(Sample(day - hour, 50f, false), Sample(day + 3 * hour, 42f, false))

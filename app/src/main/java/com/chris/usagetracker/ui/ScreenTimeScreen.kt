@@ -32,16 +32,15 @@ private class ScreenData(
 
 private fun loadScreen(db: Db, range: Range, end: LocalDate): ScreenData {
     val zone = ZoneId.systemDefault()
-    val dates = range.dates(end)
+    val dates = range.dates(end, db.firstDay())
     val from = dates.first()
     val to = dates.last()
     val usage = db.appUsage(from, to)
     val sessions = db.sessions(from, to)
     val unlocks = db.unlocks(from, to).associate { it.day to it.count }
-    val prevFrom = from.minusDays(range.days.toLong())
-    val prevTo = from.minusDays(1)
-    val prevUnlocks = db.unlocks(prevFrom, prevTo).sumOf { it.count }
-    val prevScreen = db.sessions(prevFrom, prevTo).sumOf { it.end - it.start }
+    val prev = range.previous(dates)
+    val prevUnlocks = prev?.let { (a, b) -> db.unlocks(a, b).sumOf { it.count } } ?: 0
+    val prevScreen = prev?.let { (a, b) -> db.sessions(a, b).sumOf { it.end - it.start } } ?: 0L
 
     val labels = usage.associate { it.pkg to it.label }
     val totals = usage.groupBy { it.pkg }.mapValues { (_, v) -> v.sumOf { it.fgMs } }
@@ -69,10 +68,10 @@ fun ScreenTimeScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter:
     val d = data ?: return Loading()
     val p = LocalPalette.current
     val total = d.screenMsPerDay.sum()
-    val period = range.label.lowercase()
+    val period = range.noun
     Column {
         val peak = d.hourly.indices.maxByOrNull { d.hourly[it] }?.takeIf { d.hourly[it] > 0 }
-        Section(1, if (range.days == 1) "By hour, ${end.short().lowercase()}" else "By hour, average day", peak?.let { "peak %02d:00 · %s".format(it, minutes(d.hourly[it])) } ?: "minutes") {
+        Section(1, if (range == Range.DAY) "By hour, ${end.short().lowercase()}" else "By hour, average day", peak?.let { "peak %02d:00 · %s".format(it, minutes(d.hourly[it])) } ?: "minutes") {
             if (d.hourly.all { it == 0f }) {
                 Empty("No screen time recorded for this period yet.")
             } else {
@@ -86,14 +85,14 @@ fun ScreenTimeScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter:
         val recorded = d.screenMsPerDay.count { it > 0 }
         val avg = if (recorded > 0) total / recorded else 0L
         Row(Modifier.padding(top = 22.dp), verticalAlignment = Alignment.Bottom) {
-            Text(formatDuration(if (range.days == 1) total else avg), style = Type.display, color = p.ink)
-            if (range.days > 1) Cap("/ day", Modifier.padding(start = 8.dp, bottom = 10.dp))
+            Text(formatDuration(if (range == Range.DAY) total else avg), style = Type.display, color = p.ink)
+            if (range != Range.DAY) Cap("/ day", Modifier.padding(start = 8.dp, bottom = 10.dp))
         }
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Cap(
                 when {
-                    range.days == 1 -> if (end == LocalDate.now()) "Screen on today" else "Screen on ${end.short()}"
-                    recorded in 1 until range.days -> "Total ${formatDuration(total)} · $recorded days"
+                    range == Range.DAY -> if (end == LocalDate.now()) "Screen on today" else "Screen on ${end.short()}"
+                    recorded in 1 until d.dates.size -> "Total ${formatDuration(total)} · $recorded days"
                     else -> "Total ${formatDuration(total)}"
                 },
                 color = p.ink,
@@ -106,7 +105,7 @@ fun ScreenTimeScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter:
                 Empty("No app usage recorded for this period yet.")
             } else {
                 val colors = p.series.take(d.topLabels.size) + p.other
-                val days = d.dates.map { it.axis(range) }
+                val days = d.dates.map { it.axis(d.dates.size) }
                 StackedBars(d.stacks, colors, { minutes(it) }, description = "Time in apps per day: " + describeDays(days, d.stacks.map { it.sum() }, ::minutes))
                 AxisLabels(days)
                 LegendGrid(
@@ -119,10 +118,10 @@ fun ScreenTimeScreen(db: Db, range: Range, end: LocalDate, refresh: Int, filter:
         val unlocks = d.unlocks.sum()
         Section(3, "Unlocks", percentChange(unlocks.toLong(), d.prevUnlocks.toLong())?.let { "${if (it >= 0) "+" else ""}$it% vs previous $period" } ?: "per day") {
             Text("$unlocks", style = Type.figure.copy(fontSize = 40.sp), color = p.ink)
-            val prevAvg = if (d.prevUnlocks > 0) d.prevUnlocks.toFloat() / range.days else null
+            val prevAvg = if (d.prevUnlocks > 0) d.prevUnlocks.toFloat() / d.dates.size else null
             TrendLine(d.unlocks.map { it.toFloat() }, p.ink, p.ink, p.screenOn, Modifier.padding(top = 6.dp), reference = prevAvg,
-                description = "Unlocks per day: " + describeDays(d.dates.map { it.axis(range) }, d.unlocks.map { it.toFloat() }) { "${it.toInt()}" })
-            if (d.unlocks.size <= 7) ValueLabelsBelow(d.unlocks.map { "$it" }) else AxisLabels(d.dates.map { it.axis(range) })
+                description = "Unlocks per day: " + describeDays(d.dates.map { it.axis(d.dates.size) }, d.unlocks.map { it.toFloat() }) { "${it.toInt()}" })
+            if (d.unlocks.size <= 7) ValueLabelsBelow(d.unlocks.map { "$it" }) else AxisLabels(d.dates.map { it.axis(d.dates.size) })
             prevAvg?.let { Cap("- - - previous $period, %.0f a day".format(it), Modifier.padding(top = 8.dp), color = p.ink3) }
         }
 
